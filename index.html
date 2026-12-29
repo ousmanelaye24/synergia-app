@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYNERGIA</title>
+<style>
+:root{color-scheme:light;--fond:#f3f7fb;--carte:#fff;--texte:#0c1f3f;--doux:#4a5b78;--bord:#c5d3e6;--bleu:#1455d9;--turq:#12b8b0;--nuit:#0c1f3f;--err:#b3261e}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--fond:#081428;--carte:#10213f;--texte:#eef4ff;--doux:#b3c2dd;--bord:#2b416a;--bleu:#2f6fed;--err:#ff9b93}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font:18px/1.5 system-ui,sans-serif}
+header{background:var(--nuit);color:#fff;padding:28px 20px 24px;border-bottom:6px solid var(--turq)}
+h1{margin:0;font-size:2rem;letter-spacing:.02em}
+header p{margin:4px 0 0}
+main{max-width:460px;margin:0 auto;padding:20px}
+h2{font-size:1.4rem;margin:8px 0 16px}
+label{display:block;font-weight:600;margin:14px 0 6px}
+input{width:100%;padding:14px;font:inherit;color:var(--texte);background:var(--carte);border:2px solid var(--bord);border-radius:10px}
+button{width:100%;padding:15px;margin-top:16px;font:inherit;font-weight:700;border:0;border-radius:10px;background:var(--bleu);color:#fff}
+button.second{background:transparent;color:var(--texte);border:2px solid var(--bord)}
+button:disabled{opacity:.55}
+:focus-visible{outline:3px solid var(--turq);outline-offset:2px}
+.choix button{background:var(--carte);color:var(--texte);border:2px solid var(--bord);text-align:left}
+.choix button[aria-pressed="true"]{border-color:var(--turq);border-width:4px}
+#message{min-height:1.5em;font-weight:600;margin-top:16px}
+#message.erreur{color:var(--err)}
+.note{color:var(--doux);font-size:.95rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>SYNERGIA</h1>
+  <p>Né au Sénégal, pensé pour l’Afrique.</p>
+</header>
+<main>
+  <form id="acces">
+    <h2 id="titre">Créer mon compte</h2>
+    <div id="champNom">
+      <label for="nom">Prénom et nom</label>
+      <input id="nom" autocomplete="name">
+    </div>
+    <label for="email">Adresse e-mail</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <label for="mdp">Mot de passe (8 caractères ou plus)</label>
+    <input id="mdp" type="password" autocomplete="new-password" minlength="8" required>
+    <button type="button" class="second" id="voir">Voir le mot de passe</button>
+    <button id="valider">Créer mon compte</button>
+    <button type="button" class="second" id="basculer">J’ai déjà un compte</button>
+    <p class="note">L’inscription par téléphone arrivera bientôt.</p>
+  </form>
+
+  <section id="espace" hidden>
+    <h2 id="bonjour">Bienvenue</h2>
+    <p>Par quoi voulez-vous commencer ?</p>
+    <div class="choix">
+      <button type="button" data-espace="finances">Mes finances (NDEYJOOR)</button>
+      <button type="button" data-espace="commerce">Mon commerce (COMERIA)</button>
+      <button type="button" data-espace="metier">Mon métier (ELEC GEST)</button>
+    </div>
+    <p class="note">Ces espaces sont en construction. Votre choix est enregistré.</p>
+    <button type="button" class="second" id="sortir">Me déconnecter</button>
+  </section>
+
+  <p id="message" role="status"></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const boutons = document.querySelectorAll('[data-espace]');
+let inscription = true, db, moi;
+
+function dire(texte, erreur) {
+  $('message').textContent = texte;
+  $('message').className = erreur ? 'erreur' : '';
+}
+function traduire(e) {
+  const m = (e && e.message) || '';
+  if (/already registered/i.test(m)) return 'Cet e-mail a déjà un compte. Touchez « J’ai déjà un compte ».';
+  if (/invalid login/i.test(m)) return 'E-mail ou mot de passe incorrect.';
+  if (/fetch|network/i.test(m)) return 'Pas de connexion. Vérifiez internet et réessayez.';
+  if (/rate limit|too many/i.test(m)) return 'Trop d’essais. Attendez quelques minutes.';
+  return 'Action impossible : ' + m;
+}
+function choisir(valeur) {
+  boutons.forEach(b => b.setAttribute('aria-pressed', b.dataset.espace === valeur));
+}
+function mode(nouveau) {
+  inscription = nouveau;
+  $('champNom').hidden = !nouveau;
+  $('titre').textContent = $('valider').textContent = nouveau ? 'Créer mon compte' : 'Me connecter';
+  $('basculer').textContent = nouveau ? 'J’ai déjà un compte' : 'Créer un nouveau compte';
+  $('mdp').autocomplete = nouveau ? 'new-password' : 'current-password';
+  dire('');
+}
+async function afficher(session) {
+  moi = session ? session.user : null;
+  $('acces').hidden = !!moi;
+  $('espace').hidden = !moi;
+  if (!moi) return;
+  const { data, error } = await db.from('profiles')
+    .select('full_name, espace').eq('id', moi.id).maybeSingle();
+  if (error) return dire(traduire(error), true);
+  $('bonjour').textContent = 'Bienvenue' + (data && data.full_name ? ', ' + data.full_name : '');
+  choisir(data && data.espace);
+}
+
+$('basculer').onclick = () => mode(!inscription);
+$('voir').onclick = () => {
+  const cache = $('mdp').type === 'password';
+  $('mdp').type = cache ? 'text' : 'password';
+  $('voir').textContent = cache ? 'Cacher le mot de passe' : 'Voir le mot de passe';
+};
+
+$('acces').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!db) return dire('Pas de connexion. Rechargez la page.', true);
+  const email = $('email').value.trim(), password = $('mdp').value, nom = $('nom').value.trim();
+  if (inscription && !nom) return dire('Écrivez votre prénom et votre nom.', true);
+  $('valider').disabled = true;
+  dire('Patientez…');
+  try {
+    const { data, error } = inscription
+      ? await db.auth.signUp({ email, password, options: { data: { full_name: nom } } })
+      : await db.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    if (!data.session) throw new Error('Compte non ouvert. Vérifiez que « Confirm email » est désactivé.');
+    $('mdp').value = '';
+    dire('');
+    await afficher(data.session);
+  } catch (e) {
+    dire(traduire(e), true);
+  }
+  $('valider').disabled = false;
+};
+
+boutons.forEach(b => b.onclick = async () => {
+  const { error } = await db.from('profiles').update({ espace: b.dataset.espace }).eq('id', moi.id);
+  if (error) return dire(traduire(error), true);
+  choisir(b.dataset.espace);
+  dire('Choix enregistré.');
+});
+
+$('sortir').onclick = async () => {
+  await db.auth.signOut();
+  mode(false);
+  afficher(null);
+};
+
+if (window.supabase) {
+  db = window.supabase.createClient(
+    'https://aiemjweeizvttnealvub.supabase.co',
+    'sb_publishable_HyuBNEsubyMYNWI53sYnFQ_RPIN5Xbn'
+  );
+  db.auth.getSession().then(r => afficher(r.data.session));
+} else {
+  dire('La page n’a pas tout chargé. Vérifiez internet et rechargez.', true);
+}
+</script>
+</body>
+</html>
