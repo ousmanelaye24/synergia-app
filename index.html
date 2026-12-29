@@ -98,6 +98,18 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <input id="limite" type="number" inputmode="numeric" min="1" step="1" required>
       <button id="fixer">Fixer la limite</button>
     </form>
+    <h2>Mon épargne et mes objectifs</h2>
+    <p class="note">Synergia suit votre épargne, mais ne garde pas votre argent.</p>
+    <ul id="objectifs"></ul>
+    <form id="formObjectif">
+      <label for="nomObj">Nouvel objectif</label>
+      <input id="nomObj" placeholder="Exemple : terrain à Thiès" required maxlength="60">
+      <label for="poche">Poche</label>
+      <select id="poche"><option>Sécurité</option><option>Terrain</option><option>Projet</option><option>Études</option><option>Autre</option></select>
+      <label for="cible">Somme à réunir (F CFA)</label>
+      <input id="cible" type="number" inputmode="numeric" min="1" step="1" required>
+      <button id="creerObj">Créer l’objectif</button>
+    </form>
     <h2>Mes opérations</h2>
     <ul id="liste"></ul>
   </section>
@@ -208,6 +220,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_moi');
   localStorage.removeItem('syn_ops_' + moi.id);
   localStorage.removeItem('syn_bud_' + moi.id);
+  localStorage.removeItem('syn_obj_' + moi.id);
   mode(false);
   afficher(null);
 };
@@ -283,6 +296,85 @@ $('formBudget').onsubmit = async ev => {
   $('limite').value = '';
   dire('Limite enregistrée.');
   chargerBudgets();
+};
+
+const INTERNET = 'Il faut internet pour changer un objectif.';
+
+function dessinerObjectifs() {
+  const liste = lire('syn_obj_' + moi.id, []);
+  $('objectifs').replaceChildren(...liste.map(x => {
+    const creer = t => document.createElement(t);
+    const li = creer('li'), texte = creer('div'), barre = creer('progress'), etat = creer('strong'),
+      champ = creer('input'), plus = creer('button'), moins = creer('button'), sup = creer('button');
+    texte.textContent = x.poche + ' : ' + x.nom + ', ' + francs(x.epargne) + ' sur ' + francs(x.cible);
+    barre.max = x.cible;
+    barre.value = Math.min(x.epargne, x.cible);
+    barre.style.width = '100%';
+    etat.textContent = x.epargne >= x.cible ? '🟢 Objectif atteint'
+      : 'Encore ' + francs(x.cible - x.epargne) + ' (' + Math.floor(x.epargne * 100 / x.cible) + ' % réunis)';
+    etat.style.display = 'block';
+    champ.type = 'number';
+    champ.inputMode = 'numeric';
+    champ.placeholder = 'Montant';
+    champ.setAttribute('aria-label', 'Montant pour ' + x.nom);
+    const bouger = async signe => {
+      const n = Number(champ.value);
+      if (!Number.isInteger(n) || n < 1) return dire('Écrivez un montant sans virgule.', true);
+      if (!navigator.onLine) return dire(INTERNET, true);
+      const total = x.epargne + signe * n;
+      if (total < 0) return dire('Vous ne pouvez pas retirer plus que l’épargne.', true);
+      plus.disabled = moins.disabled = true;
+      // on ne modifie que si le montant n’a pas changé entre-temps
+      const { data, error } = await db.from('objectifs').update({ epargne: total })
+        .eq('id', x.id).eq('epargne', x.epargne).select();
+      plus.disabled = moins.disabled = false;
+      if (error) return dire(traduire(error), true);
+      dire(data.length ? 'Épargne mise à jour.' : 'La somme avait changé. Vérifiez puis réessayez.', !data.length);
+      chargerObjectifs();
+    };
+    plus.type = moins.type = sup.type = 'button';
+    plus.textContent = 'Mettre de côté';
+    moins.textContent = 'Reprendre';
+    sup.textContent = 'Supprimer';
+    plus.onclick = () => bouger(1);
+    moins.onclick = () => bouger(-1);
+    sup.onclick = async () => {
+      if (sup.textContent === 'Supprimer') return sup.textContent = 'Toucher encore pour supprimer';
+      if (!navigator.onLine) return dire(INTERNET, true);
+      const { error } = await db.from('objectifs').delete().eq('id', x.id);
+      if (error) return dire(traduire(error), true);
+      chargerObjectifs();
+    };
+    plus.style.color = moins.style.color = 'var(--texte)';
+    li.append(texte, barre, etat, champ, plus, ' ', moins, ' ', sup);
+    return li;
+  }));
+  if (!liste.length) $('objectifs').textContent = 'Aucun objectif. Créez le premier.';
+}
+
+async function chargerObjectifs() {
+  dessinerObjectifs();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('objectifs').select('*').order('created_at');
+  const s = await db.auth.getSession();
+  if (error || !s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_obj_' + uid, data);
+  dessinerObjectifs();
+}
+
+$('formObjectif').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!navigator.onLine) return dire(INTERNET, true);
+  const nom = $('nomObj').value.trim(), cible = Number($('cible').value);
+  if (!nom || !Number.isInteger(cible) || cible < 1) return dire('Écrivez un nom et une somme sans virgule.', true);
+  $('creerObj').disabled = true;
+  const { error } = await db.from('objectifs').insert({ nom, poche: $('poche').value, cible });
+  $('creerObj').disabled = false;
+  if (error) return dire(traduire(error), true);
+  $('nomObj').value = $('cible').value = '';
+  dire('Objectif créé.');
+  chargerObjectifs();
 };
 
 async function envoyer() {
@@ -378,6 +470,7 @@ function ouvrirFinances() {
   $('catBudget').replaceChildren(...CATEGORIES.depense.map(c => new Option(c)));
   charger();
   chargerBudgets();
+  chargerObjectifs();
 }
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => choisirGenre(b.dataset.type));
 $('retour').onclick = () => { $('finances').hidden = true; $('espace').hidden = false; dire(''); };
