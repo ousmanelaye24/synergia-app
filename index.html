@@ -89,6 +89,15 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <input id="noteOp">
       <button id="noter">Enregistrer</button>
     </form>
+    <h2>Mon budget du mois</h2>
+    <ul id="budgets"></ul>
+    <form id="formBudget">
+      <label for="catBudget">Catégorie</label>
+      <select id="catBudget"></select>
+      <label for="limite">Limite par mois (F CFA)</label>
+      <input id="limite" type="number" inputmode="numeric" min="1" step="1" required>
+      <button id="fixer">Fixer la limite</button>
+    </form>
     <h2>Mes opérations</h2>
     <ul id="liste"></ul>
   </section>
@@ -198,6 +207,7 @@ $('sortir').onclick = async () => {
   await db.auth.signOut();
   localStorage.removeItem('syn_moi');
   localStorage.removeItem('syn_ops_' + moi.id);
+  localStorage.removeItem('syn_bud_' + moi.id);
   mode(false);
   afficher(null);
 };
@@ -214,6 +224,67 @@ function choisirGenre(g) {
   document.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.type === g));
   $('categorie').replaceChildren(...CATEGORIES[g].map(c => new Option(c)));
 }
+function etatBudget(depense, limite) {
+  if (depense > limite) return '🔴 Dépassé de ' + francs(depense - limite);
+  if (depense === limite) return '🟠 Limite atteinte';
+  if (depense >= limite * 0.8) return '🟠 Attention, il reste ' + francs(limite - depense);
+  return 'Il reste ' + francs(limite - depense);
+}
+const depenses = {};
+
+function dessinerBudgets() {
+  const liste = lire('syn_bud_' + moi.id, []);
+  $('budgets').replaceChildren(...liste.map(x => {
+    const li = document.createElement('li'), texte = document.createElement('div'),
+      barre = document.createElement('progress'), etat = document.createElement('strong'),
+      sup = document.createElement('button');
+    const d = depenses[x.categorie] || 0;
+    texte.textContent = x.categorie + ' : ' + francs(d) + ' sur ' + francs(x.montant);
+    barre.max = x.montant;
+    barre.value = Math.min(d, x.montant);
+    barre.style.width = '100%';
+    etat.textContent = etatBudget(d, x.montant);
+    etat.style.display = 'block';
+    sup.type = 'button';
+    sup.textContent = 'Retirer';
+    sup.onclick = async () => {
+      if (!navigator.onLine) return dire('Il faut internet pour changer un budget.', true);
+      const { error } = await db.from('budgets').delete().eq('categorie', x.categorie);
+      if (error) return dire(traduire(error), true);
+      ecrire('syn_bud_' + moi.id, lire('syn_bud_' + moi.id, []).filter(y => y.categorie !== x.categorie));
+      dessinerBudgets();
+    };
+    li.append(texte, barre, etat, sup);
+    return li;
+  }));
+  if (!liste.length) $('budgets').textContent = 'Aucune limite. Fixez-en une ci-dessous.';
+}
+
+async function chargerBudgets() {
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('budgets').select('categorie, montant').order('categorie');
+  const s = await db.auth.getSession();
+  if (error || !s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_bud_' + uid, data);
+  dessinerBudgets();
+}
+
+$('formBudget').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!navigator.onLine) return dire('Il faut internet pour changer un budget.', true);
+  const montant = Number($('limite').value);
+  if (!Number.isInteger(montant) || montant < 1) return dire('Écrivez un montant sans virgule.', true);
+  $('fixer').disabled = true;
+  const { error } = await db.from('budgets')
+    .upsert({ user_id: moi.id, categorie: $('catBudget').value, montant }, { onConflict: 'user_id,categorie' });
+  $('fixer').disabled = false;
+  if (error) return dire(traduire(error), true);
+  $('limite').value = '';
+  dire('Limite enregistrée.');
+  chargerBudgets();
+};
+
 async function envoyer() {
   if (envoi || !moi || !navigator.onLine) return;
   envoi = true;
@@ -244,6 +315,8 @@ function dessiner() {
     .filter(o => new Date(o.date_op) >= debut)
     .sort((x, y) => new Date(y.date_op) - new Date(x.date_op));
   let r = 0, d = 0;
+  Object.keys(depenses).forEach(k => delete depenses[k]);
+  ops.forEach(o => { if (o.type === 'depense') depenses[o.categorie] = (depenses[o.categorie] || 0) + o.montant; });
   $('liste').replaceChildren(...ops.map(o => {
     if (o.type === 'revenu') r += o.montant; else d += o.montant;
     const li = document.createElement('li'), texte = document.createElement('div'),
@@ -279,6 +352,7 @@ function dessiner() {
   $('tRevenus').textContent = francs(r);
   $('tDepenses').textContent = francs(d);
   $('tReste').textContent = francs(r - d);
+  dessinerBudgets();
 }
 
 async function charger() {
@@ -301,7 +375,9 @@ function ouvrirFinances() {
   $('finances').hidden = false;
   dire('');
   choisirGenre('depense');
+  $('catBudget').replaceChildren(...CATEGORIES.depense.map(c => new Option(c)));
   charger();
+  chargerBudgets();
 }
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => choisirGenre(b.dataset.type));
 $('retour').onclick = () => { $('finances').hidden = true; $('espace').hidden = false; dire(''); };
@@ -316,6 +392,10 @@ $('ajout').onsubmit = ev => {
   $('montant').value = $('noteOp').value = '';
   dire(navigator.onLine ? 'Enregistré.' : 'Enregistré sur le téléphone. Envoi au retour du réseau.');
   dessiner();
+  const b = lire('syn_bud_' + moi.id, []).find(x => x.categorie === op.categorie);
+  if (op.type === 'depense' && b && depenses[op.categorie] >= b.montant * 0.8) {
+    dire('Budget ' + op.categorie + ' : ' + etatBudget(depenses[op.categorie], b.montant), true);
+  }
   envoyer();
 };
 
