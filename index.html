@@ -151,7 +151,7 @@ $('sortir').onclick = async () => {
 if (window.supabase) {
   db = window.supabase.createClient(
     'https://aiemjweeizvttnealvub.supabase.co',
-    'sb_publishable_HyuBNEsubyMYNWI53sYnFQ_RPIN5Xbn'
+    'sb_publishable_HyuBNEsubyMYNWl53sYnFQ_RPlN5Xbn'
   );
   db.auth.getSession().then(r => afficher(r.data.session));
 } else {
