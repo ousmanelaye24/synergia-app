@@ -96,11 +96,15 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
   <p id="message" role="status"></p>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" crossorigin="anonymous"></script>
 <script>
 const $ = id => document.getElementById(id);
 const boutons = document.querySelectorAll('[data-espace]');
 let inscription = true, db, moi;
+
+const lire = (k, v) => { try { return JSON.parse(localStorage.getItem(k)) ?? v; } catch { return v; } };
+const ecrire = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const file = () => lire('syn_file_' + moi.id, []);
 
 function dire(texte, erreur) {
   $('message').textContent = texte;
@@ -125,17 +129,29 @@ function mode(nouveau) {
   $('mdp').autocomplete = nouveau ? 'new-password' : 'current-password';
   dire('');
 }
-async function afficher(session) {
-  moi = session ? session.user : null;
+async function afficher(session, erreur) {
+  const garde = lire('syn_moi', null);
+  const horsLigne = !session && garde && (!navigator.onLine || erreur);
+  moi = session ? session.user : horsLigne ? { id: garde.id } : null;
   $('acces').hidden = !!moi;
   $('espace').hidden = !moi;
   $('finances').hidden = true;
   if (!moi) return;
-  const { data, error } = await db.from('profiles')
+  let profil = garde && garde.id === moi.id ? garde : { id: moi.id };
+  const montrer = () => {
+    $('bonjour').textContent = 'Bienvenue' + (profil.nom ? ', ' + profil.nom : '');
+    choisir(profil.espace);
+  };
+  montrer();
+  if (horsLigne) return dire('Hors connexion. NDEYJOOR reste utilisable.');
+  envoyer();
+  const { data } = await db.from('profiles')
     .select('full_name, espace').eq('id', moi.id).maybeSingle();
-  if (error) return dire(traduire(error), true);
-  $('bonjour').textContent = 'Bienvenue' + (data && data.full_name ? ', ' + data.full_name : '');
-  choisir(data && data.espace);
+  if (data) {
+    profil = { id: moi.id, nom: data.full_name, espace: data.espace };
+    ecrire('syn_moi', profil);
+    montrer();
+  }
 }
 
 $('basculer').onclick = () => mode(!inscription);
@@ -168,15 +184,20 @@ $('acces').onsubmit = async ev => {
 };
 
 boutons.forEach(b => b.onclick = async () => {
-  const { error } = await db.from('profiles').update({ espace: b.dataset.espace }).eq('id', moi.id);
-  if (error) return dire(traduire(error), true);
-  choisir(b.dataset.espace);
-  if (b.dataset.espace === 'finances') return ouvrirFinances();
-  dire('Choix enregistré. Cet espace est en construction.');
+  const valeur = b.dataset.espace;
+  choisir(valeur);
+  ecrire('syn_moi', { ...lire('syn_moi', {}), id: moi.id, espace: valeur });
+  if (valeur === 'finances') ouvrirFinances();
+  const { error } = await db.from('profiles').update({ espace: valeur }).eq('id', moi.id);
+  if (valeur !== 'finances') dire(error ? traduire(error) : 'Choix enregistré. Cet espace est en construction.', !!error);
 });
 
 $('sortir').onclick = async () => {
+  if (file().length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
+  if (!navigator.onLine) return dire('Il faut internet pour se déconnecter.', true);
   await db.auth.signOut();
+  localStorage.removeItem('syn_moi');
+  localStorage.removeItem('syn_ops_' + moi.id);
   mode(false);
   afficher(null);
 };
@@ -186,43 +207,94 @@ const CATEGORIES = {
   revenu: ['Salaire','Vente','Travail ou chantier','Aide reçue','Autre']
 };
 const francs = n => n.toLocaleString('fr-FR') + ' F';
-let genre = 'depense', enAttente = null;
+let genre = 'depense', envoi = false;
 
 function choisirGenre(g) {
   genre = g;
   document.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.type === g));
   $('categorie').replaceChildren(...CATEGORIES[g].map(c => new Option(c)));
 }
-async function charger() {
+async function envoyer() {
+  if (envoi || !moi || !navigator.onLine) return;
+  envoi = true;
+  const uid = moi.id;
+  try {
+    for (const op of lire('syn_file_' + uid, [])) {
+      const { data } = await db.auth.getSession();
+      if (!data.session || data.session.user.id !== uid) break;
+      const { error } = await db.from('operations').insert(op);
+      // 23505 : déjà reçue, on ne la compte qu'une fois
+      if (error && error.code !== '23505') { dire(traduire(error), true); break; }
+      ecrire('syn_ops_' + uid, [op, ...lire('syn_ops_' + uid, []).filter(o => o.id !== op.id)]);
+      ecrire('syn_file_' + uid, lire('syn_file_' + uid, []).filter(o => o.id !== op.id));
+    }
+  } finally {
+    envoi = false;
+  }
+  if (moi && !$('finances').hidden) charger();
+}
+
+function dessiner() {
+  if (!moi) return;
   const debut = new Date();
   debut.setDate(1);
   debut.setHours(0, 0, 0, 0);
-  const { data, error } = await db.from('operations').select('*')
-    .gte('date_op', debut.toISOString()).order('date_op', { ascending: false });
-  if (error) return dire(traduire(error), true);
+  const attente = file(), ids = new Set(attente.map(o => o.id));
+  const ops = [...attente, ...lire('syn_ops_' + moi.id, []).filter(o => !ids.has(o.id))]
+    .filter(o => new Date(o.date_op) >= debut)
+    .sort((x, y) => new Date(y.date_op) - new Date(x.date_op));
   let r = 0, d = 0;
-  $('liste').replaceChildren(...data.map(o => {
+  $('liste').replaceChildren(...ops.map(o => {
     if (o.type === 'revenu') r += o.montant; else d += o.montant;
-    const li = document.createElement('li'), texte = document.createElement('div'), sup = document.createElement('button');
+    const li = document.createElement('li'), texte = document.createElement('div'),
+      etat = document.createElement('small'), sup = document.createElement('button');
     texte.textContent = (o.type === 'revenu' ? '+ ' : '− ') + francs(o.montant) + ', ' + o.categorie
       + (o.note ? ' (' + o.note + ')' : '') + ', '
       + new Date(o.date_op).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+    etat.textContent = ids.has(o.id) ? '⏳ En attente d’envoi' : '✓ Envoyé';
+    etat.style.display = 'block';
     sup.type = 'button';
     sup.textContent = 'Supprimer';
     sup.onclick = async () => {
       if (sup.textContent === 'Supprimer') return sup.textContent = 'Toucher encore pour supprimer';
-      const res = await db.from('operations').delete().eq('id', o.id);
-      if (res.error) return dire(traduire(res.error), true);
+      if (envoi) return dire('Envoi en cours, réessayez dans un instant.', true);
+      if (file().some(x => x.id === o.id)) {
+        ecrire('syn_file_' + moi.id, file().filter(x => x.id !== o.id));
+      }
+      // on demande aussi au serveur : un envoi a pu réussir sans réponse
+      if (navigator.onLine) {
+        const res = await db.from('operations').delete().eq('id', o.id);
+        if (res.error) return dire(traduire(res.error), true);
+      } else if (!ids.has(o.id)) {
+        return dire('Il faut internet pour supprimer une opération déjà envoyée.', true);
+      }
+      ecrire('syn_ops_' + moi.id, lire('syn_ops_' + moi.id, []).filter(x => x.id !== o.id));
       dire('Opération supprimée.');
-      charger();
+      dessiner();
     };
-    li.append(texte, sup);
+    li.append(texte, etat, sup);
     return li;
   }));
-  if (!data.length) $('liste').textContent = 'Aucune opération ce mois-ci. Notez la première.';
+  if (!ops.length) $('liste').textContent = 'Aucune opération ce mois-ci. Notez la première.';
   $('tRevenus').textContent = francs(r);
   $('tDepenses').textContent = francs(d);
   $('tReste').textContent = francs(r - d);
+}
+
+async function charger() {
+  dessiner();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const debut = new Date();
+  debut.setDate(1);
+  debut.setHours(0, 0, 0, 0);
+  const { data, error } = await db.from('operations').select('*')
+    .gte('date_op', debut.toISOString());
+  // une réponse sans session serait vide et effacerait la copie locale
+  const s = await db.auth.getSession();
+  if (error || !s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_ops_' + uid, data);
+  dessiner();
 }
 function ouvrirFinances() {
   $('espace').hidden = true;
@@ -233,29 +305,32 @@ function ouvrirFinances() {
 }
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => choisirGenre(b.dataset.type));
 $('retour').onclick = () => { $('finances').hidden = true; $('espace').hidden = false; dire(''); };
-$('ajout').onsubmit = async ev => {
+$('ajout').onsubmit = ev => {
   ev.preventDefault();
   const montant = Number($('montant').value);
   if (!Number.isInteger(montant) || montant < 1) return dire('Écrivez un montant sans virgule.', true);
-  const saisie = { type: genre, montant, categorie: $('categorie').value, note: $('noteOp').value.trim() || null };
-  const cle = JSON.stringify(saisie);
-  if (!enAttente || enAttente.cle !== cle) enAttente = { cle, id: crypto.randomUUID() };
-  $('noter').disabled = true;
-  const { error } = await db.from('operations').insert({ id: enAttente.id, ...saisie });
-  $('noter').disabled = false;
-  if (error && error.code !== '23505') return dire(traduire(error), true);
-  enAttente = null;
+  const op = { id: crypto.randomUUID(), user_id: moi.id, type: genre, montant,
+    categorie: $('categorie').value, note: $('noteOp').value.trim() || null,
+    date_op: new Date().toISOString() };
+  if (!ecrire('syn_file_' + moi.id, [...file(), op])) return dire('Impossible d’enregistrer sur ce téléphone.', true);
   $('montant').value = $('noteOp').value = '';
-  dire('Enregistré.');
-  charger();
+  dire(navigator.onLine ? 'Enregistré.' : 'Enregistré sur le téléphone. Envoi au retour du réseau.');
+  dessiner();
+  envoyer();
 };
+
+window.addEventListener('online', () => { dire('Connexion revenue.'); envoyer(); });
+window.addEventListener('offline', () => dire('Hors connexion.'));
+setInterval(() => { if (moi && file().length) envoyer(); }, 30000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (window.supabase) {
   db = window.supabase.createClient(
     'https://aiemjweeizvttnealvub.supabase.co',
     'sb_publishable_HyuBNEsubyMYNWl53sYnFQ_RPlN5Xbn'
   );
-  db.auth.getSession().then(r => afficher(r.data.session));
+  if (!navigator.onLine && lire('syn_moi', null)) afficher(null);
+  else db.auth.getSession().then(r => afficher(r.data.session, r.error));
 } else {
   dire('La page n’a pas tout chargé. Vérifiez internet et rechargez.', true);
 }
