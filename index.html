@@ -68,7 +68,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <button type="button" data-espace="commerce">Mon commerce (COMERIA)</button>
       <button type="button" data-espace="metier">Mon métier (ELEC GEST)</button>
     </div>
-    <p class="note">NDEYJOOR commence. Les autres espaces sont en construction.</p>
+    <p class="note">ELEC GEST est en construction.</p>
     <button type="button" class="second" id="sortir">Me déconnecter</button>
   </section>
 
@@ -157,6 +157,39 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     </div>
   </section>
 
+  <section id="commerce" hidden>
+    <button type="button" class="second" id="retourC">Retour aux espaces</button>
+    <h2>COMERIA, aujourd’hui</h2>
+    <dl><div><dt>Vendu</dt><dd id="vendu"></dd></div><div><dt>Gagné</dt><dd id="gagne"></dd></div></dl>
+    <p id="alerte" class="note"></p>
+    <nav class="onglets" aria-label="Parties de COMERIA">
+      <button type="button" data-c="vendre">Vendre</button><button type="button" data-c="produits">Produits</button>
+      <button type="button" data-c="ventes">Ventes</button><button type="button" data-c="dettes">Dettes</button>
+    </nav>
+    <form id="c-vendre">
+      <label for="vProduit">Produit</label><select id="vProduit"></select>
+      <label for="vQte">Quantité</label><input id="vQte" type="number" inputmode="numeric" step="1" min="1" value="1" required>
+      <label for="vPaie">Paiement</label>
+      <select id="vPaie"><option>Espèces</option><option>Wave</option><option>Orange Money</option><option>Yas</option><option>Crédit</option></select>
+      <label for="vClient">Client (obligatoire pour un crédit)</label><input id="vClient" maxlength="60">
+      <label for="vTel">Téléphone du client (facultatif)</label><input id="vTel" type="tel">
+      <button>Enregistrer la vente</button>
+    </form>
+    <div id="c-produits" hidden>
+      <ul id="produits"></ul>
+      <form id="formProduit">
+        <label for="pNom">Nouveau produit</label><input id="pNom" required maxlength="60">
+        <label for="pVente">Prix de vente (F)</label><input id="pVente" type="number" inputmode="numeric" step="1" min="1" required>
+        <label for="pAchat">Prix d’achat (F), pour connaître le bénéfice</label><input id="pAchat" type="number" inputmode="numeric" step="1" min="0">
+        <label for="pStock">Stock actuel</label><input id="pStock" type="number" inputmode="numeric" step="1" min="0" required>
+        <label for="pSeuil">M’alerter quand il reste</label><input id="pSeuil" type="number" inputmode="numeric" step="1" min="0" value="5" required>
+        <button>Ajouter le produit</button>
+      </form>
+    </div>
+    <ul id="c-ventes" hidden></ul>
+    <ul id="c-dettes" hidden></ul>
+  </section>
+
   <p id="message" role="status"></p>
 </main>
 
@@ -199,7 +232,7 @@ async function afficher(session, erreur) {
   moi = session ? session.user : horsLigne ? { id: garde.id } : null;
   $('acces').hidden = !!moi;
   $('espace').hidden = !moi;
-  $('finances').hidden = true;
+  $('finances').hidden = $('commerce').hidden = true;
   if (!moi) return;
   let profil = garde && garde.id === moi.id ? garde : { id: moi.id };
   const montrer = () => {
@@ -207,8 +240,9 @@ async function afficher(session, erreur) {
     choisir(profil.espace);
   };
   montrer();
-  if (horsLigne) return dire('Hors connexion. NDEYJOOR reste utilisable.');
+  if (horsLigne) return dire('Hors connexion. NDEYJOOR et les ventes restent utilisables.');
   envoyer();
+  envoyerVentes();
   const { data } = await db.from('profiles')
     .select('full_name, espace').eq('id', moi.id).maybeSingle();
   if (data) {
@@ -252,12 +286,13 @@ boutons.forEach(b => b.onclick = async () => {
   choisir(valeur);
   ecrire('syn_moi', { ...lire('syn_moi', {}), id: moi.id, espace: valeur });
   if (valeur === 'finances') ouvrirFinances();
+  if (valeur === 'commerce') ouvrirCommerce();
   const { error } = await db.from('profiles').update({ espace: valeur }).eq('id', moi.id);
-  if (valeur !== 'finances') dire(error ? traduire(error) : 'Choix enregistré. Cet espace est en construction.', !!error);
+  if (valeur === 'metier') dire(error ? traduire(error) : 'Choix enregistré. Cet espace est en construction.', !!error);
 });
 
 $('sortir').onclick = async () => {
-  if (file().length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
+  if (file().length || lire('syn_fv_' + moi.id, []).length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
   if (!navigator.onLine) return dire('Il faut internet pour se déconnecter.', true);
   await db.auth.signOut();
   localStorage.removeItem('syn_moi');
@@ -265,7 +300,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  localStorage.removeItem('syn_grp_' + moi.id);
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -821,6 +856,175 @@ window.addEventListener('online', () => { dire('Connexion revenue.'); envoyer();
 window.addEventListener('offline', () => dire('Hors connexion.'));
 setInterval(() => { if (moi && file().length) envoyer(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+const C = () => ({ prod: 'syn_prod_' + moi.id, ventes: 'syn_ventes_' + moi.id, file: 'syn_fv_' + moi.id });
+const unites = n => n + (Math.abs(n) > 1 ? ' unités' : ' unité');
+const sansReseau = () => !navigator.onLine && (dire('Il faut internet pour cette action.', true), true);
+let envoiV = false;
+
+function ongletC(nom) {
+  document.querySelectorAll('[data-c]').forEach(b => {
+    b.setAttribute('aria-pressed', b.dataset.c === nom);
+    $('c-' + b.dataset.c).hidden = b.dataset.c !== nom;
+  });
+  dire('');
+}
+function dessinerCommerce() {
+  if (!moi) return;
+  const k = C(), attente = lire(k.file, []), ids = new Set(attente.map(v => v.id));
+  const produits = lire(k.prod, []).map(x => ({ ...x,
+    stock: x.stock - attente.filter(v => v.produit_id === x.id).reduce((t, v) => t + v.quantite, 0) }));
+  const ventes = [...attente, ...lire(k.ventes, []).filter(v => !ids.has(v.id))]
+    .sort((a, b) => new Date(b.date_vente) - new Date(a.date_vente));
+  const jour = ventes.filter(v => new Date(v.date_vente).toDateString() === new Date().toDateString());
+  const connues = jour.filter(v => v.prix_achat != null);
+  $('vendu').textContent = francs(jour.reduce((t, v) => t + v.quantite * v.prix_vente, 0));
+  $('gagne').textContent = jour.length && !connues.length ? 'Bénéfice inconnu'
+    : francs(connues.reduce((t, v) => t + v.quantite * (v.prix_vente - v.prix_achat), 0))
+      + (connues.length < jour.length ? ' (incomplet)' : '');
+  const bas = produits.filter(x => x.stock <= x.seuil);
+  $('alerte').textContent = bas.length ? '🟠 Stock bas : ' + bas.map(x => x.nom + ' (' + x.stock + ')').join(', ') : '';
+
+  const choisi = $('vProduit').value;
+  $('vProduit').replaceChildren(...produits.map(x => new Option(x.nom + ', ' + francs(x.prix_vente) + ' (stock ' + x.stock + ')', x.id)));
+  if (produits.some(x => x.id === choisi)) $('vProduit').value = choisi;
+
+  $('produits').replaceChildren(...produits.map(x => {
+    const li = elem('li'), n = elem('input');
+    n.type = 'number';
+    n.placeholder = 'Quantité reçue';
+    n.setAttribute('aria-label', 'Quantité reçue pour ' + x.nom);
+    li.append(elem('div', x.nom + ' : ' + francs(x.prix_vente) + ', stock ' + unites(x.stock)), n,
+      elem('button', 'Ajouter au stock', async () => {
+        const q = Number(n.value), brut = lire(k.prod, []).find(y => y.id === x.id);
+        if (!Number.isInteger(q) || q === 0) return dire('Écrivez une quantité.', true);
+        if (sansReseau()) return;
+        const { data, error } = await db.from('produits').update({ stock: brut.stock + q })
+          .eq('id', x.id).eq('stock', brut.stock).select();
+        if (error) return dire(traduire(error), true);
+        dire(data.length ? 'Stock mis à jour.' : 'Le stock avait changé. Réessayez.', !data.length);
+        chargerCommerce();
+      }), ' ', deuxFois('Supprimer', async () => {
+        if (sansReseau()) return;
+        const { error } = await db.from('produits').delete().eq('id', x.id);
+        if (error) return dire(traduire(error), true);
+        chargerCommerce();
+      }));
+    return li;
+  }));
+  if (!produits.length) $('produits').textContent = 'Aucun produit. Ajoutez le premier.';
+
+  const ligne = v => elem('div', v.nom + ', ' + unites(v.quantite) + ', ' + francs(v.quantite * v.prix_vente) + ', ' + v.paiement
+    + (v.client_nom ? ', ' + v.client_nom : '') + ', '
+    + new Date(v.date_vente).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }));
+  $('c-ventes').replaceChildren(...ventes.slice(0, 40).map(v => {
+    const li = elem('li');
+    li.append(ligne(v), elem('small', ids.has(v.id) ? '⏳ En attente d’envoi ' : '✓ Envoyé '), deuxFois('Annuler la vente', async () => {
+      if (envoiV) return dire('Envoi en cours, réessayez.', true);
+      if (!ids.has(v.id) && sansReseau()) return;
+      ecrire(k.file, lire(k.file, []).filter(y => y.id !== v.id));
+      if (navigator.onLine) {
+        const { error } = await db.from('ventes').delete().eq('id', v.id);
+        if (error) return dire(traduire(error), true);
+      }
+      ecrire(k.ventes, lire(k.ventes, []).filter(y => y.id !== v.id));
+      dire('Vente annulée.');
+      dessinerCommerce();
+      chargerCommerce();
+    }));
+    return li;
+  }));
+  if (!ventes.length) $('c-ventes').textContent = 'Aucune vente.';
+
+  const dettes = ventes.filter(v => v.paiement === 'Crédit' && !v.regle_le);
+  $('c-dettes').replaceChildren(...dettes.map(v => {
+    const li = elem('li'), du = francs(v.quantite * v.prix_vente);
+    const lien = lienWhatsApp(v.client_tel, 'Bonjour ' + v.client_nom + ', petit rappel : il reste ' + du
+      + ' à régler pour ' + v.nom + '. Merci !');
+    li.append(ligne(v), deuxFois('Marquer réglé', async () => {
+      if (ids.has(v.id) || sansReseau()) return dire('Attendez que la vente soit envoyée, avec internet.', true);
+      const { error } = await db.from('ventes').update({ regle_le: new Date().toISOString() }).eq('id', v.id);
+      if (error) return dire(traduire(error), true);
+      chargerCommerce();
+    }), ' ');
+    if (lien) li.append(lien);
+    return li;
+  }));
+  if (!dettes.length) $('c-dettes').textContent = 'Aucune dette.';
+}
+async function chargerCommerce() {
+  dessinerCommerce();
+  if (!navigator.onLine) return;
+  const uid = moi.id, k = C();
+  const [a, b, c] = await Promise.all([
+    db.from('produits').select('*').order('nom'),
+    db.from('ventes').select('*').order('date_vente', { ascending: false }).limit(300),
+    db.from('ventes').select('*').eq('paiement', 'Crédit').is('regle_le', null)]);
+  const s = await db.auth.getSession();
+  if (a.error || b.error || c.error) return dire(traduire(a.error || b.error || c.error), true);
+  if (!s.data.session || !moi || moi.id !== uid) return;
+  ecrire(k.prod, a.data);
+  ecrire(k.ventes, [...new Map([...b.data, ...c.data].map(v => [v.id, v])).values()]);
+  dessinerCommerce();
+}
+async function envoyerVentes() {
+  if (envoiV || !moi || !navigator.onLine) return;
+  envoiV = true;
+  const k = C(), uid = moi.id;
+  let envoye = false;
+  try {
+    for (const v of lire(k.file, [])) {
+      const { data } = await db.auth.getSession();
+      if (!data.session || data.session.user.id !== uid) break;
+      const { error } = await db.from('ventes').insert(v);
+      if (error && error.code !== '23505') { dire(traduire(error), true); break; }
+      ecrire(k.ventes, [v, ...lire(k.ventes, []).filter(y => y.id !== v.id)]);
+      ecrire(k.file, lire(k.file, []).filter(y => y.id !== v.id));
+      envoye = true;
+    }
+  } finally {
+    envoiV = false;
+  }
+  if (envoye && moi && !$('commerce').hidden) chargerCommerce();
+}
+function ouvrirCommerce() {
+  $('espace').hidden = true;
+  $('commerce').hidden = false;
+  ongletC('vendre');
+  chargerCommerce();
+}
+document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => ongletC(b.dataset.c));
+$('retourC').onclick = () => { $('commerce').hidden = true; $('espace').hidden = false; dire(''); };
+$('c-vendre').onsubmit = ev => {
+  ev.preventDefault();
+  const k = C(), x = lire(k.prod, []).find(y => y.id === $('vProduit').value);
+  const q = Number($('vQte').value), paiement = $('vPaie').value, client = $('vClient').value.trim();
+  if (!x) return dire('Ajoutez d’abord un produit.', true);
+  if (!Number.isInteger(q) || q < 1) return dire('Écrivez une quantité.', true);
+  if (paiement === 'Crédit' && !client) return dire('Écrivez le nom du client pour un crédit.', true);
+  const v = { id: crypto.randomUUID(), user_id: moi.id, produit_id: x.id, nom: x.nom, quantite: q,
+    prix_vente: x.prix_vente, prix_achat: x.prix_achat, paiement, client_nom: client || null,
+    client_tel: $('vTel').value.trim() || null, date_vente: new Date().toISOString() };
+  if (!ecrire(k.file, [...lire(k.file, []), v])) return dire('Impossible d’enregistrer sur ce téléphone.', true);
+  $('vQte').value = 1;
+  $('vClient').value = $('vTel').value = '';
+  dire(navigator.onLine ? '1 vente enregistrée.' : 'Vente enregistrée sur le téléphone. Envoi au retour du réseau.');
+  dessinerCommerce();
+  envoyerVentes();
+};
+$('formProduit').onsubmit = async ev => {
+  ev.preventDefault();
+  if (sansReseau()) return;
+  const { error } = await db.from('produits').insert({ nom: $('pNom').value.trim(), prix_vente: Number($('pVente').value),
+    prix_achat: $('pAchat').value === '' ? null : Number($('pAchat').value),
+    stock: Number($('pStock').value), seuil: Number($('pSeuil').value) });
+  if (error) return dire(traduire(error), true);
+  ['pNom', 'pVente', 'pAchat', 'pStock'].forEach(i => $(i).value = '');
+  dire('Produit ajouté.');
+  chargerCommerce();
+};
+window.addEventListener('online', () => envoyerVentes());
+setInterval(() => { if (moi && lire('syn_fv_' + moi.id, []).length) envoyerVentes(); }, 30000);
 
 if (window.supabase) {
   db = window.supabase.createClient(
