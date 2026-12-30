@@ -34,6 +34,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
 .onglets{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
 .onglets button{margin:0;background:var(--carte);color:var(--texte);border:2px solid var(--bord)}
 .onglets button[aria-pressed="true"]{border:4px solid var(--turq)}
+#rappel{background:var(--carte);border:4px solid var(--turq);border-radius:10px;padding:12px;font-weight:700;white-space:pre-line}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -79,6 +80,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <div><dt>Dépenses</dt><dd id="tDepenses"></dd></div>
       <div><dt>Reste</dt><dd id="tReste"></dd></div>
     </dl>
+    <p id="rappel" role="status" hidden></p>
     <nav class="onglets" aria-label="Parties de NDEYJOOR">
       <button type="button" data-onglet="ops">Opérations</button>
       <button type="button" data-onglet="budget">Budget</button>
@@ -129,7 +131,20 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     </div>
     <div id="o-tontines" hidden>
     <h2>Mes tontines</h2>
-    <p>Cette partie arrive bientôt.</p>
+    <ul id="tontines"></ul>
+    <form id="formTontine">
+      <label for="nomT">Nouvelle tontine (je suis membre)</label>
+      <input id="nomT" placeholder="Exemple : tontine du quartier" required maxlength="60">
+      <label for="cotisation">Ma cotisation (F CFA)</label>
+      <input id="cotisation" type="number" inputmode="numeric" min="1" step="1" required>
+      <label for="rythme">Je cotise chaque</label>
+      <select id="rythme"><option>jour</option><option>semaine</option><option selected>mois</option></select>
+      <label for="membres">Nombre de membres</label>
+      <input id="membres" type="number" inputmode="numeric" min="2" max="500" step="1" required>
+      <label for="dateTour">Date de mon tour</label>
+      <input id="dateTour" type="date" required>
+      <button id="creerT">Ajouter la tontine</button>
+    </form>
     </div>
   </section>
 
@@ -240,6 +255,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_ops_' + moi.id);
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
+  localStorage.removeItem('syn_ton_' + moi.id);
   mode(false);
   afficher(null);
 };
@@ -396,6 +412,97 @@ $('formObjectif').onsubmit = async ev => {
   chargerObjectifs();
 };
 
+const INTERNET_T = 'Il faut internet pour changer une tontine.';
+
+// nombre de jours entre aujourd’hui et la date (négatif si passée)
+function joursAvant(date) {
+  const [a, m, j] = date.split('-').map(Number), n = new Date();
+  return Math.round((Date.UTC(a, m - 1, j) - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
+}
+function quand(j) {
+  return j === 0 ? 'aujourd’hui' : j === 1 ? 'demain' : 'dans ' + j + ' jours';
+}
+
+function dessinerTontines() {
+  const liste = lire('syn_ton_' + moi.id, []);
+  const proches = liste.filter(x => { const j = joursAvant(x.date_tour); return j >= 0 && j <= 7; });
+  $('rappel').hidden = !proches.length;
+  $('rappel').textContent = proches.map(x => '🔔 ' + x.nom + ' : votre tour est ' + quand(joursAvant(x.date_tour))).join('\n');
+  $('tontines').replaceChildren(...liste.map(x => {
+    const creer = t => document.createElement(t);
+    const li = creer('li'), texte = creer('div'), barre = creer('progress'), etat = creer('strong'),
+      payer = creer('button'), annuler = creer('button'), sup = creer('button');
+    const j = joursAvant(x.date_tour);
+    texte.textContent = x.nom + ' : ' + francs(x.cotisation) + ' par ' + x.rythme + ', ' + x.membres
+      + ' membres. Je recevrai ' + francs(x.cotisation * x.membres) + ' le '
+      + x.date_tour.split('-').reverse().join('/') + (j < 0 ? ' (date passée)' : ' (' + quand(j) + ')');
+    barre.max = x.membres;
+    barre.value = Math.min(x.versements, x.membres);
+    barre.style.width = '100%';
+    etat.textContent = x.versements + ' cotisations payées sur ' + x.membres + ', soit ' + francs(x.versements * x.cotisation);
+    etat.style.display = 'block';
+    payer.type = annuler.type = sup.type = 'button';
+    payer.textContent = 'J’ai cotisé';
+    annuler.textContent = 'Corriger (−1)';
+    sup.textContent = 'Supprimer';
+    payer.disabled = x.versements >= x.membres;
+    annuler.disabled = x.versements === 0;
+    const compter = async pas => {
+      if (!navigator.onLine) return dire(INTERNET_T, true);
+      payer.disabled = annuler.disabled = true;
+      // on ne modifie que si le compte n’a pas changé entre-temps
+      const { data, error } = await db.from('tontines').update({ versements: x.versements + pas })
+        .eq('id', x.id).eq('versements', x.versements).select();
+      if (error) { dessinerTontines(); return dire(traduire(error), true); }
+      dire(data.length ? 'Cotisations mises à jour.' : 'Le compte avait changé. Vérifiez puis réessayez.', !data.length);
+      chargerTontines();
+    };
+    payer.onclick = () => compter(1);
+    annuler.onclick = () => compter(-1);
+    sup.onclick = async () => {
+      if (sup.textContent === 'Supprimer') return sup.textContent = 'Toucher encore pour supprimer';
+      if (!navigator.onLine) return dire(INTERNET_T, true);
+      const { error } = await db.from('tontines').delete().eq('id', x.id);
+      if (error) return dire(traduire(error), true);
+      chargerTontines();
+    };
+    payer.style.color = annuler.style.color = 'var(--texte)';
+    li.append(texte, barre, etat, payer, ' ', annuler, ' ', sup);
+    return li;
+  }));
+  if (!liste.length) $('tontines').textContent = 'Aucune tontine. Ajoutez la première.';
+}
+
+async function chargerTontines() {
+  dessinerTontines();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('tontines').select('*').order('date_tour');
+  const s = await db.auth.getSession();
+  if (error || !s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_ton_' + uid, data);
+  dessinerTontines();
+}
+
+$('formTontine').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!navigator.onLine) return dire(INTERNET_T, true);
+  const nom = $('nomT').value.trim(), cotisation = Number($('cotisation').value),
+    membres = Number($('membres').value), date_tour = $('dateTour').value;
+  if (!nom || !date_tour || !Number.isInteger(cotisation) || cotisation < 1
+    || !Number.isInteger(membres) || membres < 2 || membres > 500) {
+    return dire('Vérifiez le nom, la cotisation, les membres (2 à 500) et la date.', true);
+  }
+  $('creerT').disabled = true;
+  const { error } = await db.from('tontines')
+    .insert({ nom, cotisation, rythme: $('rythme').value, membres, date_tour });
+  $('creerT').disabled = false;
+  if (error) return dire(traduire(error), true);
+  $('nomT').value = $('cotisation').value = $('membres').value = $('dateTour').value = '';
+  dire('Tontine ajoutée.');
+  chargerTontines();
+};
+
 async function envoyer() {
   if (envoi || !moi || !navigator.onLine) return;
   envoi = true;
@@ -499,6 +606,7 @@ function ouvrirFinances() {
   charger();
   chargerBudgets();
   chargerObjectifs();
+  chargerTontines();
 }
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => choisirGenre(b.dataset.type));
 $('retour').onclick = () => { $('finances').hidden = true; $('espace').hidden = false; dire(''); };
