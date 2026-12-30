@@ -534,16 +534,76 @@ function deuxFois(texte, action) {
   });
   return b;
 }
-function lienWhatsApp(telephone, message) {
+function lienWhatsApp(telephone, message, titre = 'Relancer sur WhatsApp') {
   let n = (telephone || '').replace(/\D/g, '').replace(/^00/, '');
   if (n.length === 9 && n[0] === '7') n = '221' + n;
   if (n.length < 11) return null;
-  const a = elem('a', 'Relancer sur WhatsApp');
+  const a = elem('a', titre);
   a.href = 'https://wa.me/' + n + '?text=' + encodeURIComponent(message);
   a.target = '_blank';
   a.rel = 'noopener';
   a.style.cssText = 'display:inline-block;padding:8px 14px;margin:6px 6px 0 0;color:var(--texte);border:2px solid var(--turq);border-radius:10px';
   return a;
+}
+
+// dessine le reçu en image, pour le joindre sur WhatsApp
+function imageRecu(lignes) {
+  const c = document.createElement('canvas');
+  c.width = 900;
+  c.height = 1100;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, 900, 1100);
+  x.fillStyle = '#0c1f3f';
+  x.fillRect(0, 0, 900, 150);
+  x.fillStyle = '#fff';
+  x.font = 'bold 48px sans-serif';
+  x.fillText('REÇU DE COTISATION', 50, 95);
+  x.fillStyle = '#0c1f3f';
+  let y = 230;
+  for (const [titre, valeur] of lignes) {
+    x.font = '28px sans-serif';
+    x.fillText(titre, 50, y);
+    x.font = 'bold 36px sans-serif';
+    x.fillText(String(valeur), 50, y + 46, 800);
+    y += 105;
+  }
+  x.font = '28px sans-serif';
+  x.fillText('Signature de l’organisateur', 50, 960);
+  x.fillText('Signature du membre', 520, 960);
+  x.fillText('Établi avec SYNERGIA', 50, 1070);
+  const octets = atob(c.toDataURL('image/png').split(',')[1]);
+  return new File([Uint8Array.from(octets, o => o.charCodeAt(0))], 'recu-tontine.png', { type: 'image/png' });
+}
+
+function blocRecu(g, m) {
+  const paiement = m.paiements.find(x => x.tour === g.tour);
+  const date = new Date(paiement.paye_le || Date.now()).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+  const message = 'Bonjour ' + m.nom + ', votre cotisation de ' + francs(g.cotisation) + ' pour la tontine « '
+    + g.nom + ' » (tour ' + g.tour + ') est bien reçue, notée le ' + date + '. Merci !';
+  const bloc = elem('div'), etiquette = elem('label', 'Capture du transfert (facultatif)'), capture = document.createElement('input');
+  capture.type = 'file';
+  capture.accept = 'image/*';
+  etiquette.append(capture);
+  const envoyerRecu = elem('button', 'Envoyer le reçu et la capture', async () => {
+    const recu = imageRecu([['Tontine', g.nom], ['Membre', m.nom], ['Montant reçu', francs(g.cotisation)],
+      ['Tour', g.tour], ['Paiement noté le', date], ['Organisateur', lire('syn_moi', {}).nom || '']]);
+    const files = capture.files[0] ? [recu, capture.files[0]] : [recu];
+    if (navigator.canShare && navigator.canShare({ files })) {
+      try { await navigator.share({ files, text: message }); }
+      catch (e) { if (e.name !== 'AbortError') dire('Partage impossible sur ce téléphone.', true); }
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(recu);
+      a.download = recu.name;
+      a.click();
+      dire('Reçu téléchargé. Joignez-le avec la capture dans WhatsApp.');
+    }
+  });
+  const lien = lienWhatsApp(m.telephone, message, 'Confirmer sur WhatsApp');
+  if (lien) bloc.append(lien);
+  bloc.append(etiquette, envoyerRecu);
+  return bloc;
 }
 
 function dessinerGroupes() {
@@ -566,6 +626,7 @@ function dessinerGroupes() {
       const lien = !paye(m) && lienWhatsApp(m.telephone, 'Bonjour ' + m.nom + ', petit rappel : la cotisation de '
         + francs(g.cotisation) + ' pour la tontine « ' + g.nom + ' » (tour ' + g.tour + ') n’est pas encore notée. Merci !');
       if (lien) ligne.append(lien);
+      if (paye(m)) ligne.append(blocRecu(g, m));
       // l’ordre et la liste ne changent que pendant le premier tour
       if (g.tour === 1) {
         if (i > 0) ligne.append(elem('button', 'Monter', () => modifier(async () => {
@@ -608,7 +669,7 @@ async function chargerGroupes() {
   dessinerGroupes();
   if (!navigator.onLine) return;
   const uid = moi.id;
-  const { data, error } = await db.from('groupes').select('*, membres(*, paiements(tour))').order('created_at');
+  const { data, error } = await db.from('groupes').select('*, membres(*, paiements(tour, paye_le))').order('created_at');
   const s = await db.auth.getSession();
   if (error) return dire(traduire(error), true);
   if (!s.data.session || !moi || moi.id !== uid) return;
