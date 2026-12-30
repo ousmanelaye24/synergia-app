@@ -145,6 +145,15 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <input id="dateTour" type="date" required>
       <button id="creerT">Ajouter la tontine</button>
     </form>
+    <h2>J’organise une tontine</h2>
+    <ul id="groupes"></ul>
+    <form id="formGroupe">
+      <label for="nomG">Nom de la tontine</label>
+      <input id="nomG" required maxlength="60">
+      <label for="cotG">Cotisation par membre et par tour (F CFA)</label>
+      <input id="cotG" type="number" inputmode="numeric" min="1" step="1" required>
+      <button id="creerG">Créer la tontine</button>
+    </form>
     </div>
   </section>
 
@@ -256,6 +265,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
+  localStorage.removeItem('syn_grp_' + moi.id);
   mode(false);
   afficher(null);
 };
@@ -439,7 +449,7 @@ function dessinerTontines() {
     barre.max = x.membres;
     barre.value = Math.min(x.versements, x.membres);
     barre.style.width = '100%';
-    etat.textContent = x.versements + ' cotisations payées sur ' + x.membres + ', soit ' + francs(x.versements * x.cotisation);
+    etat.textContent = x.versements + (x.versements > 1 ? ' cotisations payées sur ' : ' cotisation payée sur ') + x.membres + ', soit ' + francs(x.versements * x.cotisation);
     etat.style.display = 'block';
     payer.type = annuler.type = sup.type = 'button';
     payer.textContent = 'J’ai cotisé';
@@ -501,6 +511,123 @@ $('formTontine').onsubmit = async ev => {
   $('nomT').value = $('cotisation').value = $('membres').value = $('dateTour').value = '';
   dire('Tontine ajoutée.');
   chargerTontines();
+};
+
+function elem(balise, texte, clic) {
+  const e = document.createElement(balise);
+  if (texte) e.textContent = texte;
+  if (balise === 'button') { e.type = 'button'; e.onclick = clic; e.style.color = 'var(--texte)'; }
+  if (balise === 'input') e.maxLength = 60;
+  return e;
+}
+// toute modification d’un groupe passe ici
+async function modifier(action) {
+  if (!navigator.onLine) return dire(INTERNET_T, true);
+  const { error } = await action();
+  if (error) dire(traduire(error), true); else dire('Enregistré.');
+  await chargerGroupes();
+}
+function deuxFois(texte, action) {
+  const b = elem('button', texte, () => {
+    if (b.textContent === texte) b.textContent = 'Toucher encore : ' + texte.toLowerCase();
+    else action();
+  });
+  return b;
+}
+function lienWhatsApp(telephone, message) {
+  let n = (telephone || '').replace(/\D/g, '').replace(/^00/, '');
+  if (n.length === 9 && n[0] === '7') n = '221' + n;
+  if (n.length < 11) return null;
+  const a = elem('a', 'Relancer sur WhatsApp');
+  a.href = 'https://wa.me/' + n + '?text=' + encodeURIComponent(message);
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.style.cssText = 'display:inline-block;padding:8px 14px;margin:6px 6px 0 0;color:var(--texte);border:2px solid var(--turq);border-radius:10px';
+  return a;
+}
+
+function dessinerGroupes() {
+  const liste = lire('syn_grp_' + moi.id, []);
+  $('groupes').replaceChildren(...liste.map(g => {
+    const membres = [...(g.membres || [])].sort((a, b) => a.ordre - b.ordre);
+    const paye = m => (m.paiements || []).some(x => x.tour === g.tour);
+    const nb = membres.filter(paye).length, gagnant = membres[g.tour - 1];
+    const li = elem('li'), titre = elem('h2', g.nom), resume = elem('strong'), membresUl = elem('ul');
+    resume.style.display = 'block';
+    resume.textContent = 'Tour ' + g.tour + ' sur ' + membres.length + (gagnant ? ', pour ' + gagnant.nom : '')
+      + '. ' + nb + ' sur ' + membres.length + ' ont payé : ' + francs(nb * g.cotisation)
+      + ' sur ' + francs(membres.length * g.cotisation);
+    if (!membres.length) resume.textContent = 'Ajoutez les membres, dans l’ordre des tours.';
+    membresUl.append(...membres.map((m, i) => {
+      const ligne = elem('li'), nom = elem('div', (i + 1) + '. ' + m.nom + (paye(m) ? ' ✅ a payé' : ' ⏳ n’a pas payé'));
+      ligne.append(nom, elem('button', paye(m) ? 'Annuler le paiement' : 'A payé', () => modifier(() => paye(m)
+        ? db.from('paiements').delete().eq('membre_id', m.id).eq('tour', g.tour)
+        : db.from('paiements').insert({ membre_id: m.id, tour: g.tour }))), ' ');
+      const lien = !paye(m) && lienWhatsApp(m.telephone, 'Bonjour ' + m.nom + ', petit rappel : la cotisation de '
+        + francs(g.cotisation) + ' pour la tontine « ' + g.nom + ' » (tour ' + g.tour + ') n’est pas encore notée. Merci !');
+      if (lien) ligne.append(lien);
+      // l’ordre et la liste ne changent que pendant le premier tour
+      if (g.tour === 1) {
+        if (i > 0) ligne.append(elem('button', 'Monter', () => modifier(async () => {
+          const autre = membres[i - 1];
+          const res = await db.from('membres').update({ ordre: autre.ordre }).eq('id', m.id);
+          return res.error ? res : db.from('membres').update({ ordre: m.ordre }).eq('id', autre.id);
+        })), ' ');
+        ligne.append(deuxFois('Retirer', () => modifier(() => db.from('membres').delete().eq('id', m.id))));
+      }
+      return ligne;
+    }));
+    li.append(titre, resume, membresUl);
+    if (g.tour === 1) {
+      const nom = elem('input'), tel = elem('input');
+      nom.placeholder = 'Nom du membre';
+      tel.placeholder = 'Téléphone WhatsApp (facultatif)';
+      tel.type = 'tel';
+      nom.setAttribute('aria-label', 'Nom du membre');
+      tel.setAttribute('aria-label', 'Téléphone du membre');
+      li.append(nom, tel, elem('button', 'Ajouter le membre', () => {
+        if (!nom.value.trim()) return dire('Écrivez le nom du membre.', true);
+        modifier(() => db.from('membres').insert({ groupe_id: g.id, nom: nom.value.trim(),
+          telephone: tel.value.trim() || null, ordre: membres.length ? membres[membres.length - 1].ordre + 1 : 1 }));
+      }), ' ');
+    } else {
+      li.append(deuxFois('Tour précédent', () => modifier(() => db.from('groupes').update({ tour: g.tour - 1 }).eq('id', g.id))), ' ');
+    }
+    const tous = membres.length > 1 && nb === membres.length;
+    if (tous && g.tour < membres.length) {
+      li.append(deuxFois('Tour suivant', () => modifier(() => db.from('groupes').update({ tour: g.tour + 1 }).eq('id', g.id))), ' ');
+    }
+    if (tous && g.tour === membres.length) li.append(elem('p', '🟢 Tontine terminée.'));
+    li.append(deuxFois('Supprimer la tontine', () => modifier(() => db.from('groupes').delete().eq('id', g.id))));
+    return li;
+  }));
+  if (!liste.length) $('groupes').textContent = 'Vous n’organisez aucune tontine.';
+}
+
+async function chargerGroupes() {
+  dessinerGroupes();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('groupes').select('*, membres(*, paiements(tour))').order('created_at');
+  const s = await db.auth.getSession();
+  if (error) return dire(traduire(error), true);
+  if (!s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_grp_' + uid, data);
+  dessinerGroupes();
+}
+
+$('formGroupe').onsubmit = async ev => {
+  ev.preventDefault();
+  const nom = $('nomG').value.trim(), cotisation = Number($('cotG').value);
+  if (!nom || !Number.isInteger(cotisation) || cotisation < 1) return dire('Écrivez un nom et une cotisation sans virgule.', true);
+  if (!navigator.onLine) return dire(INTERNET_T, true);
+  $('creerG').disabled = true;
+  await modifier(async () => {
+    const res = await db.from('groupes').insert({ nom, cotisation });
+    if (!res.error) $('nomG').value = $('cotG').value = '';
+    return res;
+  });
+  $('creerG').disabled = false;
 };
 
 async function envoyer() {
@@ -607,6 +734,7 @@ function ouvrirFinances() {
   chargerBudgets();
   chargerObjectifs();
   chargerTontines();
+  chargerGroupes();
 }
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => choisirGenre(b.dataset.type));
 $('retour').onclick = () => { $('finances').hidden = true; $('espace').hidden = false; dire(''); };
