@@ -69,6 +69,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <button type="button" data-espace="metier">Mon métier (ELEC GEST)</button>
     </div>
     <p class="note">ELEC GEST est en construction.</p>
+    <button type="button" class="second" id="ouvrirActivite">Mon activité (logo et coordonnées)</button>
     <button type="button" class="second" id="sortir">Me déconnecter</button>
   </section>
 
@@ -190,6 +191,21 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     <ul id="c-dettes" hidden></ul>
   </section>
 
+  <form id="activite" hidden>
+    <button type="button" class="second" id="retourA">Retour aux espaces</button>
+    <h2>Mon activité</h2>
+    <label for="a_logo">Mon logo (facultatif)</label><input id="a_logo" type="file" accept="image/*">
+    <img id="apercu" alt="Mon logo" hidden style="max-width:160px;max-height:160px;background:#fff;margin-top:10px">
+    <button type="button" class="second" id="sansLogo">Retirer le logo</button>
+    <label for="a_nom">Nom de l’activité</label><input id="a_nom" maxlength="60" required>
+    <label for="a_adresse">Adresse et ville (facultatif)</label><input id="a_adresse" maxlength="80">
+    <label for="a_telephone">Téléphone (facultatif)</label><input id="a_telephone" maxlength="30">
+    <label for="a_ninea">NINEA (facultatif)</label><input id="a_ninea" maxlength="30">
+    <label for="a_rccm">Registre de commerce (facultatif)</label><input id="a_rccm" maxlength="40">
+    <label for="a_message">Message en bas des reçus (facultatif)</label><input id="a_message" maxlength="80">
+    <button>Enregistrer mon activité</button>
+  </form>
+
   <p id="message" role="status"></p>
 </main>
 
@@ -232,7 +248,7 @@ async function afficher(session, erreur) {
   moi = session ? session.user : horsLigne ? { id: garde.id } : null;
   $('acces').hidden = !!moi;
   $('espace').hidden = !moi;
-  $('finances').hidden = $('commerce').hidden = true;
+  $('finances').hidden = $('commerce').hidden = $('activite').hidden = true;
   if (!moi) return;
   let profil = garde && garde.id === moi.id ? garde : { id: moi.id };
   const montrer = () => {
@@ -240,6 +256,7 @@ async function afficher(session, erreur) {
     choisir(profil.espace);
   };
   montrer();
+  chargerActivite();
   if (horsLigne) return dire('Hors connexion. NDEYJOOR et les ventes restent utilisables.');
   envoyer();
   envoyerVentes();
@@ -300,7 +317,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  ['syn_grp_', 'syn_prod_', 'syn_ventes_'].forEach(k => localStorage.removeItem(k + moi.id));
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -585,28 +602,38 @@ function lienWhatsApp(telephone, message, titre = 'Relancer sur WhatsApp') {
 function imageRecu(lignes, titreRecu = 'REÇU DE COTISATION', signatures = ['Signature de l’organisateur', 'Signature du membre']) {
   const c = document.createElement('canvas');
   c.width = 900;
-  c.height = 1100;
-  const x = c.getContext('2d');
+  c.height = 1300;
+  const x = c.getContext('2d'), act = moi ? lire('syn_act_' + moi.id, {}) : {};
+  const ecrit = (texte, px, py, police, large = 800) => { x.font = police; x.fillText(String(texte), px, py, large); };
   x.fillStyle = '#fff';
-  x.fillRect(0, 0, 900, 1100);
+  x.fillRect(0, 0, 900, 1300);
   x.fillStyle = '#0c1f3f';
-  x.fillRect(0, 0, 900, 150);
+  x.fillRect(0, 0, 900, 170);
+  const logo = logoImage && logoImage.complete && logoImage.naturalWidth ? logoImage : null;
+  if (logo) {
+    const k = Math.min(130 / logo.naturalWidth, 130 / logo.naturalHeight);
+    const w = logo.naturalWidth * k, h = logo.naturalHeight * k;
+    x.fillStyle = '#fff';
+    x.fillRect(730, 20, 140, 130);
+    x.drawImage(logo, 800 - w / 2, 85 - h / 2, w, h);
+  }
   x.fillStyle = '#fff';
-  x.font = 'bold 48px sans-serif';
-  x.fillText(titreRecu, 50, 95, 800);
+  ecrit(act.nom || 'SYNERGIA', 50, 75, 'bold 44px sans-serif', 650);
+  ecrit(titreRecu, 50, 135, 'bold 32px sans-serif', 650);
   x.fillStyle = '#0c1f3f';
-  let y = 230;
+  const contacts = [[act.adresse, act.telephone].filter(Boolean).join(' · '),
+    [act.ninea && 'NINEA : ' + act.ninea, act.rccm && 'RCCM : ' + act.rccm].filter(Boolean).join(' · ')].filter(Boolean);
+  contacts.forEach((t, n) => ecrit(t, 50, 215 + n * 36, '26px sans-serif'));
+  let y = 320;
   for (const [titre, valeur] of lignes) {
-    x.font = '28px sans-serif';
-    x.fillText(titre, 50, y);
-    x.font = 'bold 36px sans-serif';
-    x.fillText(String(valeur), 50, y + 46, 800);
+    ecrit(titre, 50, y, '28px sans-serif');
+    ecrit(valeur, 50, y + 46, 'bold 36px sans-serif');
     y += 105;
   }
-  x.font = '28px sans-serif';
-  x.fillText(signatures[0], 50, 960);
-  x.fillText(signatures[1], 520, 960);
-  x.fillText('Établi avec SYNERGIA', 50, 1070);
+  ecrit(signatures[0], 50, 1060, '28px sans-serif', 400);
+  ecrit(signatures[1], 520, 1060, '28px sans-serif', 330);
+  if (act.message) ecrit(act.message, 50, 1200, 'italic 28px sans-serif');
+  ecrit('Établi avec SYNERGIA', 50, 1265, '22px sans-serif');
   const octets = atob(c.toDataURL('image/png').split(',')[1]);
   return new File([Uint8Array.from(octets, o => o.charCodeAt(0))], 'recu.png', { type: 'image/png' });
 }
@@ -645,6 +672,69 @@ function blocPartage(message, telephone, creerRecu) {
   bloc.append(etiquette, envoyerRecu);
   return bloc;
 }
+
+const CHAMPS = ['nom', 'adresse', 'telephone', 'ninea', 'rccm', 'message'];
+let logoImage = null, logoChoisi = null;
+
+function garderActivite(act) {
+  ecrire('syn_act_' + moi.id, act);
+  logoImage = act.logo ? Object.assign(new Image(), { src: act.logo }) : null;
+}
+async function chargerActivite() {
+  const uid = moi.id;
+  garderActivite(lire('syn_act_' + uid, {}));
+  if (!navigator.onLine) return;
+  const { data } = await db.from('activites').select('*').eq('user_id', uid).maybeSingle();
+  if (data && moi && moi.id === uid) garderActivite(data);
+}
+function apercu() {
+  $('apercu').hidden = $('sansLogo').hidden = !logoChoisi;
+  if (logoChoisi) $('apercu').src = logoChoisi;
+}
+$('ouvrirActivite').onclick = async () => {
+  await chargerActivite();
+  const act = lire('syn_act_' + moi.id, {});
+  CHAMPS.forEach(k => $('a_' + k).value = act[k] || '');
+  logoChoisi = act.logo || null;
+  $('a_logo').value = '';
+  apercu();
+  $('espace').hidden = true;
+  $('activite').hidden = false;
+  dire('');
+};
+$('retourA').onclick = () => { $('activite').hidden = true; $('espace').hidden = false; dire(''); };
+$('sansLogo').onclick = () => { logoChoisi = null; $('a_logo').value = ''; apercu(); };
+// le logo est réduit sur le téléphone avant l’enregistrement
+$('a_logo').onchange = () => {
+  const fichier = $('a_logo').files[0];
+  if (!fichier) return;
+  const img = new Image(), url = URL.createObjectURL(fichier);
+  img.onload = () => {
+    const k = Math.min(1, 300 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.round(img.width * k);
+    c.height = Math.round(img.height * k);
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff';
+    x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(img, 0, 0, c.width, c.height);
+    logoChoisi = c.toDataURL('image/jpeg', 0.85);
+    URL.revokeObjectURL(url);
+    apercu();
+  };
+  img.onerror = () => dire('Cette image ne peut pas être lue.', true);
+  img.src = url;
+};
+$('activite').onsubmit = async ev => {
+  ev.preventDefault();
+  if (sansReseau()) return;
+  const act = { user_id: moi.id, logo: logoChoisi };
+  CHAMPS.forEach(k => act[k] = $('a_' + k).value.trim() || null);
+  if (!act.nom) return dire('Écrivez le nom de votre activité.', true);
+  const { error } = await db.from('activites').upsert(act, { onConflict: 'user_id' });
+  if (error) return dire(traduire(error), true);
+  garderActivite(act);
+  dire('Activité enregistrée. Elle apparaîtra sur vos reçus.');
+};
 
 function dessinerGroupes() {
   const liste = lire('syn_grp_' + moi.id, []);
