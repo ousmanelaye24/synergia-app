@@ -35,6 +35,8 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
 .onglets button{margin:0;background:var(--carte);color:var(--texte);border:2px solid var(--bord)}
 .onglets button[aria-pressed="true"]{border:4px solid var(--turq)}
 #rappel{background:var(--carte);border:4px solid var(--turq);border-radius:10px;padding:12px;font-weight:700;white-space:pre-line}
+#impression{display:none}
+@media print{body>*{display:none!important}body>#impression{display:block!important}#impression img{width:100%}}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -166,6 +168,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     <nav class="onglets" aria-label="Parties de COMERIA">
       <button type="button" data-c="vendre">Vendre</button><button type="button" data-c="produits">Produits</button>
       <button type="button" data-c="ventes">Ventes</button><button type="button" data-c="dettes">Dettes</button>
+      <button type="button" data-c="docs">Devis &amp; Factures</button>
     </nav>
     <form id="c-vendre">
       <label for="vProduit">Produit</label><select id="vProduit"></select>
@@ -189,6 +192,18 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     </div>
     <ul id="c-ventes" hidden></ul>
     <ul id="c-dettes" hidden></ul>
+    <div id="c-docs" hidden>
+      <form id="formDoc">
+        <label for="docType">Créer</label><select id="docType"><option value="devis">Un devis</option><option value="facture">Une facture</option></select>
+        <label for="docClient">Client</label><input id="docClient" required maxlength="50">
+        <label for="docTel">Téléphone du client (facultatif)</label><input id="docTel" type="tel">
+        <div id="docLignes"></div>
+        <button type="button" class="second" id="plusLigne">Ajouter une ligne</button>
+        <p><strong id="docTotal"></strong></p>
+        <button id="creerDoc">Enregistrer</button>
+      </form>
+      <ul id="docs"></ul>
+    </div>
   </section>
 
   <form id="activite" hidden>
@@ -208,6 +223,7 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
 
   <p id="message" role="status"></p>
 </main>
+<div id="impression"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" crossorigin="anonymous"></script>
 <script>
@@ -317,7 +333,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_'].forEach(k => localStorage.removeItem(k + moi.id));
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -599,14 +615,9 @@ function lienWhatsApp(telephone, message, titre = 'Relancer sur WhatsApp') {
 }
 
 // dessine le reçu en image, pour le joindre sur WhatsApp
-function imageRecu(lignes, titreRecu = 'REÇU DE COTISATION', signatures = ['Signature de l’organisateur', 'Signature du membre']) {
-  const c = document.createElement('canvas');
-  c.width = 900;
-  c.height = 1300;
-  const x = c.getContext('2d'), act = moi ? lire('syn_act_' + moi.id, {}) : {};
+function entete(x, titreRecu) {
+  const act = moi ? lire('syn_act_' + moi.id, {}) : {};
   const ecrit = (texte, px, py, police, large = 800) => { x.font = police; x.fillText(String(texte), px, py, large); };
-  x.fillStyle = '#fff';
-  x.fillRect(0, 0, 900, 1300);
   x.fillStyle = '#0c1f3f';
   x.fillRect(0, 0, 900, 170);
   const logo = logoImage && logoImage.complete && logoImage.naturalWidth ? logoImage : null;
@@ -624,6 +635,17 @@ function imageRecu(lignes, titreRecu = 'REÇU DE COTISATION', signatures = ['Sig
   const contacts = [[act.adresse, act.telephone].filter(Boolean).join(' · '),
     [act.ninea && 'NINEA : ' + act.ninea, act.rccm && 'RCCM : ' + act.rccm].filter(Boolean).join(' · ')].filter(Boolean);
   contacts.forEach((t, n) => ecrit(t, 50, 215 + n * 36, '26px sans-serif'));
+}
+
+function imageRecu(lignes, titreRecu = 'REÇU DE COTISATION', signatures = ['Signature de l’organisateur', 'Signature du membre']) {
+  const c = document.createElement('canvas');
+  c.width = 900;
+  c.height = 1300;
+  const x = c.getContext('2d'), act = moi ? lire('syn_act_' + moi.id, {}) : {};
+  const ecrit = (texte, px, py, police, large = 800) => { x.font = police; x.fillText(String(texte), px, py, large); };
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, 900, 1300);
+  entete(x, titreRecu);
   let y = 320;
   for (const [titre, valeur] of lignes) {
     ecrit(titre, 50, y, '28px sans-serif');
@@ -734,6 +756,154 @@ $('activite').onsubmit = async ev => {
   if (error) return dire(traduire(error), true);
   garderActivite(act);
   dire('Activité enregistrée. Elle apparaîtra sur vos reçus.');
+};
+
+const jourFr = d => new Date(d).toLocaleDateString('fr-FR');
+const titreDoc = d => (d.type === 'devis' ? 'DEVIS' : 'FACTURE') + ' n° ' + d.numero;
+
+function imageDocument(d) {
+  const c = document.createElement('canvas'), n = d.lignes.length;
+  c.width = 900;
+  c.height = 900 + n * 80;
+  const x = c.getContext('2d'), act = lire('syn_act_' + moi.id, {});
+  const ecrit = (t, px, py, police = '28px sans-serif', large = 500, cote = 'left') => {
+    x.font = police; x.textAlign = cote; x.fillText(String(t), px, py, large); x.textAlign = 'left';
+  };
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, 900, c.height);
+  entete(x, titreDoc(d));
+  x.fillStyle = '#0c1f3f';
+  ecrit('Client : ' + d.client_nom, 50, 320, 'bold 32px sans-serif');
+  if (d.client_tel) ecrit(d.client_tel, 50, 358);
+  ecrit('Date : ' + jourFr(d.created_at), 850, 320, '28px sans-serif', 300, 'right');
+  x.fillRect(50, 390, 800, 3);
+  let y = 440;
+  for (const l of d.lignes) {
+    ecrit(l.designation, 50, y, '30px sans-serif', 550);
+    ecrit(l.quantite + ' × ' + francs(l.prix), 50, y + 34, '24px sans-serif');
+    ecrit(francs(l.quantite * l.prix), 850, y, 'bold 30px sans-serif', 240, 'right');
+    y += 80;
+  }
+  x.fillRect(50, y - 20, 800, 3);
+  const total = (t, v) => { y += 46; ecrit(t, 50, y, 'bold 34px sans-serif'); ecrit(francs(v), 850, y, 'bold 34px sans-serif', 300, 'right'); };
+  total('TOTAL', d.total);
+  if (d.type === 'facture') { total('Déjà reçu', d.recu); total('Reste à payer', Math.max(0, d.total - d.recu)); }
+  y += 110;
+  ecrit('Signature du vendeur', 50, y);
+  ecrit(d.type === 'devis' ? 'Bon pour accord (client)' : 'Signature du client', 520, y, '28px sans-serif', 330);
+  if (act.message) ecrit(act.message, 50, c.height - 90, 'italic 28px sans-serif', 800);
+  ecrit('Établi avec SYNERGIA', 50, c.height - 30, '22px sans-serif');
+  return c.toDataURL('image/png');
+}
+async function partagerDoc(d) {
+  const octets = atob(imageDocument(d).split(',')[1]);
+  const fichier = new File([Uint8Array.from(octets, o => o.charCodeAt(0))], d.type + '-' + d.numero + '.png', { type: 'image/png' });
+  const text = 'Bonjour ' + d.client_nom + ', voici votre ' + d.type + ' n° ' + d.numero + ' de ' + francs(d.total) + '. Merci !';
+  if (navigator.canShare && navigator.canShare({ files: [fichier] })) {
+    try { await navigator.share({ files: [fichier], text }); }
+    catch (e) { if (e.name !== 'AbortError') dire('Partage impossible sur ce téléphone.', true); }
+  } else dire('Ce téléphone ne permet pas le partage d’images.', true);
+}
+function imprimerDoc(d) {
+  const img = new Image();
+  img.onload = () => { $('impression').replaceChildren(img); window.print(); };
+  img.src = imageDocument(d);
+}
+
+function lignesSaisies() {
+  return [...$('docLignes').children].map(b => {
+    const [a, q, pu] = b.querySelectorAll('input');
+    return { designation: a.value.trim(), quantite: Number(q.value), prix: Number(pu.value) };
+  }).filter(l => l.designation || l.prix);
+}
+const totalDe = lignes => lignes.reduce((t, l) => t + l.quantite * l.prix, 0);
+function ajouterLigne() {
+  if ($('docLignes').children.length >= 15) return dire('15 lignes au maximum.', true);
+  const bloc = elem('div'), n = $('docLignes').children.length + 1;
+  const champ = (titre, type, valeur) => {
+    const label = elem('label', titre + ' (ligne ' + n + ')'), i = elem('input');
+    i.type = type;
+    i.value = valeur;
+    if (type === 'number') { i.inputMode = 'numeric'; i.min = 0; i.step = 1; } else i.maxLength = 50;
+    label.append(i);
+    bloc.append(label);
+  };
+  champ('Article ou travail', 'text', '');
+  champ('Quantité', 'number', 1);
+  champ('Prix unitaire (F)', 'number', '');
+  $('docLignes').append(bloc);
+}
+function dessinerDocs() {
+  const liste = lire('syn_docs_' + moi.id, []);
+  $('docs').replaceChildren(...liste.map(d => {
+    const li = elem('li'), facture = liste.find(f => f.devis_id === d.id);
+    li.append(elem('strong', titreDoc(d) + ', ' + d.client_nom), elem('div', francs(d.total) + ', le ' + jourFr(d.created_at)
+      + (d.type === 'facture' ? '. Reste à payer : ' + francs(Math.max(0, d.total - d.recu)) : '')),
+      elem('button', 'Envoyer sur WhatsApp', () => partagerDoc(d)), ' ', elem('button', 'Imprimer', () => imprimerDoc(d)), ' ');
+    if (d.type === 'devis') {
+      if (facture) li.append(elem('div', 'Facturé : facture n° ' + facture.numero));
+      else li.append(deuxFois('Créer la facture', () => enregistrerDoc({ type: 'facture', client_nom: d.client_nom,
+        client_tel: d.client_tel, lignes: d.lignes, total: d.total, devis_id: d.id })), ' ',
+        deuxFois('Supprimer', async () => {
+          if (sansReseau()) return;
+          const { error } = await db.from('documents').delete().eq('id', d.id);
+          if (error) return dire(traduire(error), true);
+          chargerDocs();
+        }));
+    } else if (d.recu < d.total) {
+      const n = elem('input');
+      n.type = 'number';
+      n.placeholder = 'Somme reçue';
+      n.setAttribute('aria-label', 'Somme reçue pour ' + titreDoc(d));
+      li.append(n, deuxFois('Noter le paiement', async () => {
+        const v = Number(n.value);
+        if (!Number.isInteger(v) || v < 1 || d.recu + v > d.total) return dire('Écrivez une somme inférieure ou égale au reste.', true);
+        if (sansReseau()) return;
+        const { data, error } = await db.from('documents').update({ recu: d.recu + v }).eq('id', d.id).eq('recu', d.recu).select();
+        if (error) return dire(traduire(error), true);
+        dire(data.length ? 'Paiement noté.' : 'La somme avait changé. Réessayez.', !data.length);
+        chargerDocs();
+      }));
+    } else li.append(elem('div', '✅ Facture payée'));
+    return li;
+  }));
+  if (!liste.length) $('docs').textContent = 'Aucun devis ni facture.';
+}
+async function chargerDocs() {
+  dessinerDocs();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('documents').select('*').order('created_at', { ascending: false });
+  const s = await db.auth.getSession();
+  if (error) return dire(traduire(error), true);
+  if (!s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_docs_' + uid, data);
+  dessinerDocs();
+}
+async function enregistrerDoc(doc) {
+  if (sansReseau()) return false;
+  const { error } = await db.from('documents').insert(doc);
+  if (error) { dire(traduire(error), true); return false; }
+  dire(doc.type === 'devis' ? 'Devis enregistré.' : 'Facture enregistrée.');
+  chargerDocs();
+  return true;
+}
+ajouterLigne();
+$('plusLigne').onclick = ajouterLigne;
+$('docLignes').oninput = () => $('docTotal').textContent = 'Total : ' + francs(totalDe(lignesSaisies()));
+$('formDoc').onsubmit = async ev => {
+  ev.preventDefault();
+  const lignes = lignesSaisies(), client_nom = $('docClient').value.trim();
+  if (!client_nom || !lignes.length || lignes.some(l => !l.designation || !Number.isInteger(l.quantite) || l.quantite < 1
+    || !Number.isInteger(l.prix) || l.prix < 1)) return dire('Remplissez le client, et chaque ligne avec une quantité et un prix.', true);
+  $('creerDoc').disabled = true;
+  if (await enregistrerDoc({ type: $('docType').value, client_nom, client_tel: $('docTel').value.trim() || null,
+    lignes, total: totalDe(lignes) })) {
+    $('docClient').value = $('docTel').value = $('docTotal').textContent = '';
+    $('docLignes').replaceChildren();
+    ajouterLigne();
+  }
+  $('creerDoc').disabled = false;
 };
 
 function dessinerGroupes() {
@@ -1102,6 +1272,7 @@ function ouvrirCommerce() {
   $('commerce').hidden = false;
   ongletC('vendre');
   chargerCommerce();
+  chargerDocs();
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => ongletC(b.dataset.c));
 $('retourC').onclick = () => { $('commerce').hidden = true; $('espace').hidden = false; dire(''); };
