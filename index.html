@@ -163,14 +163,15 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
   <section id="commerce" hidden>
     <button type="button" class="second" id="retourC">Retour aux espaces</button>
     <h2>COMERIA, aujourd’hui</h2>
-    <dl><div><dt>Vendu</dt><dd id="vendu"></dd></div><div><dt>Gagné</dt><dd id="gagne"></dd></div></dl>
+    <dl><div><dt>Vendu</dt><dd id="vendu"></dd></div><div><dt>Gagné</dt><dd id="gagne"></dd></div><div><dt>Dépensé</dt><dd id="depense"></dd></div><div><dt>Gagné moins dépenses</dt><dd id="net"></dd></div></dl>
     <p id="alerte" class="note"></p>
     <nav class="onglets" aria-label="Parties de COMERIA">
       <button type="button" data-c="vendre">Vendre</button><button type="button" data-c="produits">Produits</button>
       <button type="button" data-c="ventes">Ventes</button><button type="button" data-c="dettes">Dettes</button>
-      <button type="button" data-c="docs">Devis &amp; Factures</button>
+      <button type="button" data-c="docs">Devis &amp; Factures</button><button type="button" data-c="dep">Dépenses</button>
     </nav>
     <form id="c-vendre">
+      <div id="vPhotos" class="genre" style="flex-wrap:wrap"></div>
       <label for="vProduit">Produit</label><select id="vProduit"></select>
       <label for="vQte">Quantité</label><input id="vQte" type="number" inputmode="numeric" step="1" min="1" value="1" required>
       <label for="vPaie">Paiement</label>
@@ -181,17 +182,27 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     </form>
     <div id="c-produits" hidden>
       <ul id="produits"></ul>
+      <ul id="inventaires"></ul>
       <form id="formProduit">
         <label for="pNom">Nouveau produit</label><input id="pNom" required maxlength="60">
         <label for="pVente">Prix de vente (F)</label><input id="pVente" type="number" inputmode="numeric" step="1" min="1" required>
         <label for="pAchat">Prix d’achat (F), pour connaître le bénéfice</label><input id="pAchat" type="number" inputmode="numeric" step="1" min="0">
         <label for="pStock">Stock actuel</label><input id="pStock" type="number" inputmode="numeric" step="1" min="0" required>
         <label for="pSeuil">M’alerter quand il reste</label><input id="pSeuil" type="number" inputmode="numeric" step="1" min="0" value="5" required>
+        <label for="pPhoto">Photo du produit (facultatif)</label><input id="pPhoto" type="file" accept="image/*">
         <button>Ajouter le produit</button>
       </form>
     </div>
     <ul id="c-ventes" hidden></ul>
     <ul id="c-dettes" hidden></ul>
+    <div id="c-dep" hidden>
+      <form id="formDep">
+        <label for="depLib">Dépense du commerce</label><input id="depLib" placeholder="Exemple : transport" required maxlength="60">
+        <label for="depMont">Montant (F)</label><input id="depMont" type="number" inputmode="numeric" min="1" step="1" required>
+        <button>Enregistrer la dépense</button>
+      </form>
+      <ul id="listeDep"></ul>
+    </div>
     <div id="c-docs" hidden>
       <form id="formDoc">
         <label for="docType">Créer</label><select id="docType"><option value="devis">Un devis</option><option value="facture">Une facture</option></select>
@@ -325,7 +336,7 @@ boutons.forEach(b => b.onclick = async () => {
 });
 
 $('sortir').onclick = async () => {
-  if (file().length || lire('syn_fv_' + moi.id, []).length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
+  if (file().length || lire('syn_fv_' + moi.id, []).length || lire('syn_fd_' + moi.id, []).length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
   if (!navigator.onLine) return dire('Il faut internet pour se déconnecter.', true);
   await db.auth.signOut();
   localStorage.removeItem('syn_moi');
@@ -333,7 +344,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_'].forEach(k => localStorage.removeItem(k + moi.id));
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_', 'syn_dep_', 'syn_inv_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -1175,8 +1186,11 @@ function dessinerCommerce() {
         if (error) return dire(traduire(error), true);
         chargerCommerce();
       }));
+    li.prepend(...extrasProduit(x));
+    li.append(blocInventaire(x));
     return li;
   }));
+  dessinerPhotosEtDepenses(produits);
   if (!produits.length) $('produits').textContent = 'Aucun produit. Ajoutez le premier.';
 
   const ligne = v => elem('div', v.nom + ', ' + unites(v.quantite) + ', ' + francs(v.quantite * v.prix_vente) + ', ' + v.paiement
@@ -1232,6 +1246,147 @@ function dessinerCommerce() {
     return li;
   }));
 }
+// réduit une photo sur le téléphone avant l’enregistrement
+function reduire(fichier) {
+  return new Promise((ok, non) => {
+    const img = new Image(), url = URL.createObjectURL(fichier);
+    img.onload = () => {
+      const k = Math.min(1, 220 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k);
+      c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok(c.toDataURL('image/jpeg', 0.75));
+    };
+    img.onerror = non;
+    img.src = url;
+  });
+}
+function vignette(x, taille) {
+  const img = elem('img');
+  img.src = x.photo;
+  img.alt = x.nom;
+  img.style.cssText = 'width:' + taille + 'px;height:' + taille + 'px;object-fit:cover;border-radius:10px;display:block';
+  return img;
+}
+function extrasProduit(x) {
+  const label = elem('label', x.photo ? 'Changer la photo' : 'Ajouter une photo'), choix = document.createElement('input');
+  choix.type = 'file';
+  choix.accept = 'image/*';
+  choix.onchange = async () => {
+    if (!choix.files[0] || sansReseau()) return;
+    let photo;
+    try { photo = await reduire(choix.files[0]); } catch { return dire('Cette image ne peut pas être lue.', true); }
+    const { error } = await db.from('produits').update({ photo }).eq('id', x.id);
+    if (error) return dire(traduire(error), true);
+    dire('Photo enregistrée.');
+    chargerCommerce();
+  };
+  label.append(choix);
+  return x.photo ? [vignette(x, 90), label] : [label];
+}
+function blocInventaire(x) {
+  const bloc = elem('div'), n = elem('input');
+  n.type = 'number';
+  n.placeholder = 'Stock compté';
+  n.setAttribute('aria-label', 'Stock compté pour ' + x.nom);
+  const ecart = elem('div');
+  n.oninput = () => ecart.textContent = n.value === '' ? '' : 'Écart : ' + (Number(n.value) - x.stock);
+  bloc.append(n, ecart, deuxFois('Valider l’inventaire', async () => {
+    const compte = Number(n.value);
+    if (n.value === '' || !Number.isInteger(compte) || compte < 0) return dire('Écrivez le stock compté.', true);
+    if (lire(C().file, []).length) return dire('Attendez l’envoi des ventes en attente.', true);
+    if (sansReseau()) return;
+    const brut = lire(C().prod, []).find(y => y.id === x.id);
+    const res = await db.from('produits').update({ stock: compte }).eq('id', x.id).eq('stock', brut.stock).select();
+    if (res.error) return dire(traduire(res.error), true);
+    if (!res.data.length) { chargerCommerce(); return dire('Le stock avait changé. Recomptez.', true); }
+    const { error } = await db.from('inventaires').insert({ nom: x.nom, prevu: brut.stock, compte });
+    dire(error ? 'Stock corrigé, mais l’inventaire n’est pas noté.' : 'Inventaire validé.', !!error);
+    chargerCommerce();
+  }));
+  return bloc;
+}
+function dessinerPhotosEtDepenses(produits) {
+  $('vPhotos').replaceChildren(...produits.filter(x => x.photo).map(x => {
+    const b = elem('button', '', () => { $('vProduit').value = x.id; dire(x.nom + ' choisi.'); });
+    b.style.cssText = 'width:auto;padding:4px;margin:0;background:var(--carte)';
+    b.append(vignette(x, 80));
+    return b;
+  }));
+  const k = C(), attente = lire('syn_fd_' + moi.id, []), ids = new Set(attente.map(d => d.id));
+  const deps = [...attente, ...lire('syn_dep_' + moi.id, []).filter(d => !ids.has(d.id))];
+  const auj = new Date().toDateString();
+  const total = deps.filter(d => new Date(d.date_dep).toDateString() === auj).reduce((t, d) => t + d.montant, 0);
+  const jour = [...lire(k.file, []), ...lire(k.ventes, []).filter(v => !lire(k.file, []).some(a => a.id === v.id))]
+    .filter(v => new Date(v.date_vente).toDateString() === auj);
+  const connu = jour.every(v => v.prix_achat != null);
+  const marge = jour.reduce((t, v) => t + (v.prix_achat == null ? 0 : v.quantite * (v.prix_vente - v.prix_achat)), 0);
+  $('depense').textContent = francs(total);
+  $('net').textContent = connu ? francs(marge - total) : 'Inconnu';
+  $('listeDep').replaceChildren(...deps.slice(0, 30).map(d => {
+    const li = elem('li');
+    li.append(elem('div', d.libelle + ', ' + francs(d.montant) + ', ' + jourFr(d.date_dep)
+      + (ids.has(d.id) ? ' ⏳ En attente d’envoi' : ' ✓ Envoyé')), deuxFois('Supprimer', async () => {
+      if (envoiD) return dire('Envoi en cours, réessayez.', true);
+      if (!ids.has(d.id) && sansReseau()) return;
+      ecrire('syn_fd_' + moi.id, lire('syn_fd_' + moi.id, []).filter(y => y.id !== d.id));
+      if (navigator.onLine) {
+        const { error } = await db.from('depenses_commerce').delete().eq('id', d.id);
+        if (error) return dire(traduire(error), true);
+      }
+      ecrire('syn_dep_' + moi.id, lire('syn_dep_' + moi.id, []).filter(y => y.id !== d.id));
+      dessinerCommerce();
+    }));
+    return li;
+  }));
+  $('inventaires').replaceChildren(...lire('syn_inv_' + moi.id, []).map(i => elem('li', 'Inventaire du ' + jourFr(i.date_inv)
+    + ', ' + i.nom + ' : prévu ' + i.prevu + ', compté ' + i.compte + ', écart ' + (i.compte - i.prevu))));
+}
+let envoiD = false;
+async function envoyerDep() {
+  if (envoiD || !moi || !navigator.onLine) return;
+  envoiD = true;
+  const uid = moi.id;
+  try {
+    for (const d of lire('syn_fd_' + uid, [])) {
+      const { data } = await db.auth.getSession();
+      if (!data.session || data.session.user.id !== uid) break;
+      const { error } = await db.from('depenses_commerce').insert(d);
+      if (error && error.code !== '23505') { dire(traduire(error), true); break; }
+      ecrire('syn_dep_' + uid, [d, ...lire('syn_dep_' + uid, []).filter(y => y.id !== d.id)]);
+      ecrire('syn_fd_' + uid, lire('syn_fd_' + uid, []).filter(y => y.id !== d.id));
+    }
+  } finally {
+    envoiD = false;
+  }
+  if (moi && !$('commerce').hidden) dessinerCommerce();
+}
+async function chargerExtras() {
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const [a, b] = await Promise.all([
+    db.from('depenses_commerce').select('*').order('date_dep', { ascending: false }).limit(100),
+    db.from('inventaires').select('*').order('date_inv', { ascending: false }).limit(10)]);
+  const s = await db.auth.getSession();
+  if (a.error || b.error || !s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_dep_' + uid, a.data);
+  ecrire('syn_inv_' + uid, b.data);
+  dessinerCommerce();
+}
+$('formDep').onsubmit = ev => {
+  ev.preventDefault();
+  const libelle = $('depLib').value.trim(), montant = Number($('depMont').value);
+  if (!libelle || !Number.isInteger(montant) || montant < 1) return dire('Écrivez la dépense et un montant sans virgule.', true);
+  const d = { id: crypto.randomUUID(), user_id: moi.id, libelle, montant, date_dep: new Date().toISOString() };
+  if (!ecrire('syn_fd_' + moi.id, [d, ...lire('syn_fd_' + moi.id, [])])) return dire('Impossible d’enregistrer sur ce téléphone.', true);
+  $('depLib').value = $('depMont').value = '';
+  dire(navigator.onLine ? 'Dépense enregistrée.' : 'Dépense gardée sur le téléphone.');
+  dessinerCommerce();
+  envoyerDep();
+};
+window.addEventListener('online', () => envoyerDep());
+setInterval(() => { if (moi && lire('syn_fd_' + moi.id, []).length) envoyerDep(); }, 30000);
 async function chargerCommerce() {
   dessinerCommerce();
   if (!navigator.onLine) return;
@@ -1272,6 +1427,8 @@ function ouvrirCommerce() {
   $('commerce').hidden = false;
   ongletC('vendre');
   chargerCommerce();
+  chargerExtras();
+  envoyerDep();
   chargerDocs();
 }
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => ongletC(b.dataset.c));
@@ -1296,11 +1453,13 @@ $('c-vendre').onsubmit = ev => {
 $('formProduit').onsubmit = async ev => {
   ev.preventDefault();
   if (sansReseau()) return;
-  const { error } = await db.from('produits').insert({ nom: $('pNom').value.trim(), prix_vente: Number($('pVente').value),
+  let photo = null;
+  if ($('pPhoto').files[0]) try { photo = await reduire($('pPhoto').files[0]); } catch { return dire('Cette image ne peut pas être lue.', true); }
+  const { error } = await db.from('produits').insert({ photo, nom: $('pNom').value.trim(), prix_vente: Number($('pVente').value),
     prix_achat: $('pAchat').value === '' ? null : Number($('pAchat').value),
     stock: Number($('pStock').value), seuil: Number($('pSeuil').value) });
   if (error) return dire(traduire(error), true);
-  ['pNom', 'pVente', 'pAchat', 'pStock'].forEach(i => $(i).value = '');
+  ['pNom', 'pVente', 'pAchat', 'pStock', 'pPhoto'].forEach(i => $(i).value = '');
   dire('Produit ajouté.');
   chargerCommerce();
 };
