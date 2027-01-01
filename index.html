@@ -70,7 +70,6 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
       <button type="button" data-espace="commerce">Mon commerce (COMERIA)</button>
       <button type="button" data-espace="metier">Mon métier (ELEC GEST)</button>
     </div>
-    <p class="note">ELEC GEST est en construction.</p>
     <button type="button" class="second" id="ouvrirActivite">Mon activité (logo et coordonnées)</button>
     <button type="button" class="second" id="sortir">Me déconnecter</button>
   </section>
@@ -232,6 +231,20 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     <button>Enregistrer mon activité</button>
   </form>
 
+  <section id="metier" hidden>
+    <button type="button" class="second" id="retourM">Retour aux espaces</button>
+    <h2>ELEC GEST, mes chantiers</h2>
+    <button type="button" class="second" id="versCommerce">Stock, ventes, devis et factures</button>
+    <ul id="chantiers"></ul>
+    <form id="formChantier">
+      <label for="chNom">Nouveau chantier</label><input id="chNom" placeholder="Exemple : maison à Rufisque" required maxlength="60">
+      <label for="chClient">Client</label><input id="chClient" required maxlength="50">
+      <label for="chTel">Téléphone du client (facultatif)</label><input id="chTel" type="tel">
+      <label for="chMont">Montant convenu avec le client (F)</label><input id="chMont" type="number" inputmode="numeric" min="1" step="1" required>
+      <button>Créer le chantier</button>
+    </form>
+  </section>
+
   <p id="message" role="status"></p>
 </main>
 <div id="impression"></div>
@@ -275,7 +288,7 @@ async function afficher(session, erreur) {
   moi = session ? session.user : horsLigne ? { id: garde.id } : null;
   $('acces').hidden = !!moi;
   $('espace').hidden = !moi;
-  $('finances').hidden = $('commerce').hidden = $('activite').hidden = true;
+  $('finances').hidden = $('commerce').hidden = $('activite').hidden = $('metier').hidden = true;
   if (!moi) return;
   let profil = garde && garde.id === moi.id ? garde : { id: moi.id };
   const montrer = () => {
@@ -331,12 +344,12 @@ boutons.forEach(b => b.onclick = async () => {
   ecrire('syn_moi', { ...lire('syn_moi', {}), id: moi.id, espace: valeur });
   if (valeur === 'finances') ouvrirFinances();
   if (valeur === 'commerce') ouvrirCommerce();
-  const { error } = await db.from('profiles').update({ espace: valeur }).eq('id', moi.id);
-  if (valeur === 'metier') dire(error ? traduire(error) : 'Choix enregistré. Cet espace est en construction.', !!error);
+  if (valeur === 'metier') ouvrirMetier();
+  await db.from('profiles').update({ espace: valeur }).eq('id', moi.id);
 });
 
 $('sortir').onclick = async () => {
-  if (file().length || lire('syn_fv_' + moi.id, []).length || lire('syn_fd_' + moi.id, []).length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
+  if (file().length || lire('syn_fv_' + moi.id, []).length || lire('syn_fd_' + moi.id, []).length || lire('syn_fm_' + moi.id, []).length) return dire('Des opérations attendent l’envoi. Connectez-vous à internet avant de sortir.', true);
   if (!navigator.onLine) return dire('Il faut internet pour se déconnecter.', true);
   await db.auth.signOut();
   localStorage.removeItem('syn_moi');
@@ -344,7 +357,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_', 'syn_dep_', 'syn_inv_'].forEach(k => localStorage.removeItem(k + moi.id));
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_', 'syn_dep_', 'syn_inv_', 'syn_ch_', 'syn_mvt_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -1304,6 +1317,7 @@ function blocInventaire(x) {
     const { error } = await db.from('inventaires').insert({ nom: x.nom, prevu: brut.stock, compte });
     dire(error ? 'Stock corrigé, mais l’inventaire n’est pas noté.' : 'Inventaire validé.', !!error);
     chargerCommerce();
+    chargerExtras();
   }));
   return bloc;
 }
@@ -1465,6 +1479,144 @@ $('formProduit').onsubmit = async ev => {
 };
 window.addEventListener('online', () => envoyerVentes());
 setInterval(() => { if (moi && lire('syn_fv_' + moi.id, []).length) envoyerVentes(); }, 30000);
+
+let envoiM = false;
+const attenteM = () => lire('syn_fm_' + moi.id, []);
+
+function dessinerChantiers() {
+  if (!moi) return;
+  const ouverts = new Set([...$('chantiers').children].filter(li => li.dataset && li.dataset.ouvert).map(li => li.dataset.id));
+  const attente = attenteM(), ids = new Set(attente.map(m => m.id));
+  const mvts = [...attente, ...lire('syn_mvt_' + moi.id, []).filter(m => !ids.has(m.id))]
+    .sort((a, b) => new Date(b.date_mvt) - new Date(a.date_mvt));
+  const liste = lire('syn_ch_' + moi.id, []);
+  $('chantiers').replaceChildren(...liste.map(ch => {
+    const siens = mvts.filter(m => m.chantier_id === ch.id);
+    const somme = f => siens.filter(f).reduce((t, m) => t + m.montant, 0);
+    const avances = somme(m => m.type === 'Avance'), depenses = somme(m => m.type !== 'Avance');
+    const li = elem('li'), detail = elem('div');
+    li.dataset.id = ch.id;
+    detail.hidden = !ouverts.has(ch.id);
+    li.dataset.ouvert = detail.hidden ? '' : '1';
+    li.append(elem('h2', ch.nom + (ch.termine ? ' (terminé)' : '')), elem('div', 'Client : ' + ch.client_nom),
+      elem('div', 'Convenu : ' + francs(ch.montant)), elem('div', 'Reçu : ' + francs(avances)
+        + ', reste à payer : ' + francs(Math.max(0, ch.montant - avances))), elem('div', 'Dépenses : ' + francs(depenses)),
+      elem('strong', (ch.termine ? 'Gagné sur ce chantier : ' : 'Gain prévu : ') + francs(ch.montant - depenses)),
+      elem('div', 'En caisse (reçu moins dépenses) : ' + francs(avances - depenses)),
+      elem('button', 'Voir et ajouter', () => { detail.hidden = !detail.hidden; li.dataset.ouvert = detail.hidden ? '' : '1'; }));
+    const type = document.createElement('select'), libelle = elem('input'), montant = elem('input');
+    type.append(...['Matériel', 'Main-d’œuvre', 'Transport', 'Autre', 'Avance'].map(t => new Option(t === 'Avance' ? 'Avance reçue du client' : t, t)));
+    type.setAttribute('aria-label', 'Type');
+    libelle.placeholder = 'Détail (facultatif)';
+    montant.type = 'number';
+    montant.inputMode = 'numeric';
+    montant.placeholder = 'Montant (F)';
+    libelle.setAttribute('aria-label', 'Détail');
+    montant.setAttribute('aria-label', 'Montant');
+    detail.append(type, libelle, montant, elem('button', 'Noter', () => {
+      const v = Number(montant.value);
+      if (!Number.isInteger(v) || v < 1) return dire('Écrivez un montant sans virgule.', true);
+      const m = { id: crypto.randomUUID(), user_id: moi.id, chantier_id: ch.id, type: type.value,
+        libelle: libelle.value.trim() || null, montant: v, date_mvt: new Date().toISOString() };
+      if (!ecrire('syn_fm_' + moi.id, [m, ...attenteM()])) return dire('Impossible d’enregistrer sur ce téléphone.', true);
+      dire(navigator.onLine ? 'Enregistré.' : 'Gardé sur le téléphone. Envoi au retour du réseau.');
+      dessinerChantiers();
+      envoyerM();
+    }));
+    const ul = elem('ul');
+    ul.append(...siens.map(m => {
+      const l = elem('li');
+      l.append(elem('div', (m.type === 'Avance' ? '+ ' : '− ') + francs(m.montant) + ', ' + m.type
+        + (m.libelle ? ' (' + m.libelle + ')' : '') + ', ' + jourFr(m.date_mvt) + (ids.has(m.id) ? ' ⏳' : ' ✓')));
+      // seul un reçu d’avance part chez le client, jamais les dépenses
+      if (m.type === 'Avance') l.append(blocPartage('Bonjour ' + ch.client_nom + ', j’ai bien reçu votre avance de '
+        + francs(m.montant) + ' pour « ' + ch.nom + ' ». Reste à payer : ' + francs(Math.max(0, ch.montant - avances)) + '. Merci !',
+        ch.client_tel, () => imageRecu([['Client', ch.client_nom], ['Chantier', ch.nom], ['Avance reçue', francs(m.montant)],
+          ['Reçue le', jourFr(m.date_mvt)], ['Reste à payer', francs(Math.max(0, ch.montant - avances))]],
+          'REÇU D’AVANCE', ['Signature du prestataire', 'Signature du client'])));
+      l.append(deuxFois('Retirer', async () => {
+        if (envoiM) return dire('Envoi en cours, réessayez.', true);
+        if (!ids.has(m.id) && sansReseau()) return;
+        ecrire('syn_fm_' + moi.id, attenteM().filter(y => y.id !== m.id));
+        if (navigator.onLine) {
+          const { error } = await db.from('mouvements').delete().eq('id', m.id);
+          if (error) return dire(traduire(error), true);
+        }
+        ecrire('syn_mvt_' + moi.id, lire('syn_mvt_' + moi.id, []).filter(y => y.id !== m.id));
+        dessinerChantiers();
+      }));
+      return l;
+    }));
+    detail.append(ul, elem('button', ch.termine ? 'Rouvrir le chantier' : 'Chantier terminé', async () => {
+      if (sansReseau()) return;
+      const { error } = await db.from('chantiers').update({ termine: !ch.termine }).eq('id', ch.id);
+      if (error) return dire(traduire(error), true);
+      chargerChantiers();
+    }), ' ', deuxFois('Supprimer le chantier', async () => {
+      if (attenteM().length) return dire('Attendez l’envoi des opérations en attente.', true);
+      if (sansReseau()) return;
+      const { error } = await db.from('chantiers').delete().eq('id', ch.id);
+      if (error) return dire(traduire(error), true);
+      chargerChantiers();
+    }));
+    li.append(detail);
+    return li;
+  }));
+  if (!liste.length) $('chantiers').textContent = 'Aucun chantier. Créez le premier.';
+}
+async function chargerChantiers() {
+  dessinerChantiers();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const [a, b] = await Promise.all([db.from('chantiers').select('*').order('created_at', { ascending: false }),
+    db.from('mouvements').select('*')]);
+  const s = await db.auth.getSession();
+  if (a.error || b.error) return dire(traduire(a.error || b.error), true);
+  if (!s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_ch_' + uid, a.data);
+  ecrire('syn_mvt_' + uid, b.data);
+  dessinerChantiers();
+}
+async function envoyerM() {
+  if (envoiM || !moi || !navigator.onLine) return;
+  envoiM = true;
+  const uid = moi.id;
+  try {
+    for (const m of lire('syn_fm_' + uid, [])) {
+      const { data } = await db.auth.getSession();
+      if (!data.session || data.session.user.id !== uid) break;
+      const { error } = await db.from('mouvements').insert(m);
+      if (error && error.code !== '23505') { dire(traduire(error), true); break; }
+      ecrire('syn_mvt_' + uid, [m, ...lire('syn_mvt_' + uid, []).filter(y => y.id !== m.id)]);
+      ecrire('syn_fm_' + uid, lire('syn_fm_' + uid, []).filter(y => y.id !== m.id));
+    }
+  } finally {
+    envoiM = false;
+  }
+  if (moi && !$('metier').hidden) dessinerChantiers();
+}
+function ouvrirMetier() {
+  $('espace').hidden = true;
+  $('metier').hidden = false;
+  dire('');
+  chargerChantiers();
+  envoyerM();
+}
+$('retourM').onclick = () => { $('metier').hidden = true; $('espace').hidden = false; dire(''); };
+$('versCommerce').onclick = () => { $('metier').hidden = true; ouvrirCommerce(); };
+$('formChantier').onsubmit = async ev => {
+  ev.preventDefault();
+  if (sansReseau()) return;
+  const nom = $('chNom').value.trim(), client_nom = $('chClient').value.trim(), montant = Number($('chMont').value);
+  if (!nom || !client_nom || !Number.isInteger(montant) || montant < 1) return dire('Remplissez le chantier, le client et le montant.', true);
+  const { error } = await db.from('chantiers').insert({ nom, client_nom, montant, client_tel: $('chTel').value.trim() || null });
+  if (error) return dire(traduire(error), true);
+  ['chNom', 'chClient', 'chTel', 'chMont'].forEach(i => $(i).value = '');
+  dire('Chantier créé.');
+  chargerChantiers();
+};
+window.addEventListener('online', () => envoyerM());
+setInterval(() => { if (moi && attenteM().length) envoyerM(); }, 30000);
 
 if (window.supabase) {
   db = window.supabase.createClient(
