@@ -235,6 +235,19 @@ li button{width:auto;padding:6px 14px;margin-top:6px;background:transparent;colo
     <button type="button" class="second" id="retourM">Retour aux espaces</button>
     <h2>ELEC GEST, mes chantiers</h2>
     <button type="button" class="second" id="versCommerce">Stock, ventes, devis et factures</button>
+    <button type="button" class="second" id="versEmployes">Mes employés</button>
+    <div id="zoneEmployes" hidden>
+      <h2>Mes employés</h2>
+      <ul id="employes"></ul>
+      <form id="formEmploye">
+        <label for="emNom">Nouvel employé</label><input id="emNom" required maxlength="50">
+        <label for="emPoste">Poste (facultatif)</label><input id="emPoste" maxlength="40">
+        <label for="emTel">Téléphone (facultatif)</label><input id="emTel" type="tel">
+        <label for="emSal">Salaire (F)</label><input id="emSal" type="number" inputmode="numeric" min="1" step="1" required>
+        <label for="emRythme">Payé par</label><select id="emRythme"><option>jour</option><option>semaine</option><option selected>mois</option></select>
+        <button>Ajouter l’employé</button>
+      </form>
+    </div>
     <ul id="chantiers"></ul>
     <form id="formChantier">
       <label for="chNom">Nouveau chantier</label><input id="chNom" placeholder="Exemple : maison à Rufisque" required maxlength="60">
@@ -357,7 +370,7 @@ $('sortir').onclick = async () => {
   localStorage.removeItem('syn_bud_' + moi.id);
   localStorage.removeItem('syn_obj_' + moi.id);
   localStorage.removeItem('syn_ton_' + moi.id);
-  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_', 'syn_dep_', 'syn_inv_', 'syn_ch_', 'syn_mvt_'].forEach(k => localStorage.removeItem(k + moi.id));
+  ['syn_grp_', 'syn_prod_', 'syn_ventes_', 'syn_act_', 'syn_docs_', 'syn_dep_', 'syn_inv_', 'syn_ch_', 'syn_mvt_', 'syn_emp_'].forEach(k => localStorage.removeItem(k + moi.id));
   mode(false);
   afficher(null);
 };
@@ -1599,6 +1612,7 @@ function ouvrirMetier() {
   $('espace').hidden = true;
   $('metier').hidden = false;
   dire('');
+  $('zoneEmployes').hidden = true;
   chargerChantiers();
   envoyerM();
 }
@@ -1617,6 +1631,85 @@ $('formChantier').onsubmit = async ev => {
 };
 window.addEventListener('online', () => envoyerM());
 setInterval(() => { if (moi && attenteM().length) envoyerM(); }, 30000);
+
+function dessinerEmployes() {
+  const mois = new Date().toISOString().slice(0, 7);
+  const liste = lire('syn_emp_' + moi.id, []);
+  $('employes').replaceChildren(...liste.map(e => {
+    const li = elem('li'), paies = [...(e.paies || [])].sort((a, b) => new Date(b.date_paie) - new Date(a.date_paie));
+    const duMois = paies.filter(x => x.date_paie.startsWith(mois));
+    const total = t => duMois.filter(x => x.type === t).reduce((n, x) => n + x.montant, 0);
+    li.append(elem('strong', e.nom + (e.poste ? ', ' + e.poste : '')),
+      elem('div', 'Salaire : ' + francs(e.salaire) + ' par ' + e.rythme),
+      elem('div', 'Ce mois : salaire ' + francs(total('Salaire')) + ', avances ' + francs(total('Avance')) + ', primes ' + francs(total('Prime'))));
+    if (e.rythme === 'mois') li.append(elem('div', 'Reste à payer ce mois : ' + francs(Math.max(0, e.salaire - total('Salaire') - total('Avance')))));
+    const type = document.createElement('select'), montant = elem('input');
+    type.append(...['Salaire', 'Avance', 'Prime'].map(t => new Option(t)));
+    type.setAttribute('aria-label', 'Type de paiement');
+    montant.type = 'number';
+    montant.inputMode = 'numeric';
+    montant.placeholder = 'Montant (F)';
+    montant.setAttribute('aria-label', 'Montant pour ' + e.nom);
+    li.append(type, montant, deuxFois('Noter le paiement', async () => {
+      const v = Number(montant.value);
+      if (!Number.isInteger(v) || v < 1) return dire('Écrivez un montant sans virgule.', true);
+      if (sansReseau()) return;
+      const { error } = await db.from('paies').insert({ employe_id: e.id, type: type.value, montant: v });
+      if (error) return dire(traduire(error), true);
+      dire('Paiement noté.');
+      chargerEmployes();
+    }));
+    li.append(...paies.slice(0, 5).map(x => {
+      const bloc = elem('details');
+      bloc.append(elem('summary', x.type + ' ' + francs(x.montant) + ', ' + jourFr(x.date_paie)),
+        blocPartage('Bonjour ' + e.nom + ', paiement noté : ' + x.type.toLowerCase() + ' de ' + francs(x.montant)
+          + ' le ' + jourFr(x.date_paie) + '. Merci !', e.telephone, () => imageRecu([['Employé', e.nom],
+          ['Nature', x.type], ['Montant payé', francs(x.montant)], ['Date', jourFr(x.date_paie)],
+          ['Poste', e.poste || '-']], 'REÇU DE PAIEMENT', ['Signature de l’employeur', 'Signature de l’employé'])),
+        deuxFois('Annuler ce paiement', async () => {
+          if (sansReseau()) return;
+          const { error } = await db.from('paies').delete().eq('id', x.id);
+          if (error) return dire(traduire(error), true);
+          chargerEmployes();
+        }));
+      return bloc;
+    }), deuxFois('Retirer l’employé', async () => {
+      if (sansReseau()) return;
+      const { error } = await db.from('employes').delete().eq('id', e.id);
+      if (error) return dire(traduire(error), true);
+      chargerEmployes();
+    }));
+    return li;
+  }));
+  if (!liste.length) $('employes').textContent = 'Aucun employé. Ajoutez le premier.';
+}
+async function chargerEmployes() {
+  dessinerEmployes();
+  if (!navigator.onLine) return;
+  const uid = moi.id;
+  const { data, error } = await db.from('employes').select('*, paies(*)').order('nom');
+  const s = await db.auth.getSession();
+  if (error) return dire(traduire(error), true);
+  if (!s.data.session || !moi || moi.id !== uid) return;
+  ecrire('syn_emp_' + uid, data);
+  dessinerEmployes();
+}
+$('versEmployes').onclick = () => {
+  $('zoneEmployes').hidden = !$('zoneEmployes').hidden;
+  if (!$('zoneEmployes').hidden) chargerEmployes();
+};
+$('formEmploye').onsubmit = async ev => {
+  ev.preventDefault();
+  if (sansReseau()) return;
+  const nom = $('emNom').value.trim(), salaire = Number($('emSal').value);
+  if (!nom || !Number.isInteger(salaire) || salaire < 1) return dire('Écrivez le nom et le salaire.', true);
+  const { error } = await db.from('employes').insert({ nom, salaire, rythme: $('emRythme').value,
+    poste: $('emPoste').value.trim() || null, telephone: $('emTel').value.trim() || null });
+  if (error) return dire(traduire(error), true);
+  ['emNom', 'emPoste', 'emTel', 'emSal'].forEach(i => $(i).value = '');
+  dire('Employé ajouté.');
+  chargerEmployes();
+};
 
 if (window.supabase) {
   db = window.supabase.createClient(
